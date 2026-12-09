@@ -147,15 +147,22 @@ describe("fetchHashnodePostMetrics", () => {
 describe("parseHashnodeDashboardCapture", () => {
   const url = "https://hashnode.com/api/publications/626beb20b7dcabd258e7436c/analytics?type=posts";
 
-  test("reads the dashboard id and publication host", () => {
+  test("reads the dashboard id and publication base", () => {
     expect(
-      parseHashnodeDashboardCapture(url, { publicationUrl: "https://AllenHeltonDev.hashnode.dev" }),
-    ).toEqual({ host: "allenheltondev.hashnode.dev", dashboardId: "626beb20b7dcabd258e7436c" });
+      parseHashnodeDashboardCapture(url, { publicationUrl: "https://AllenHeltonDev.hashnode.dev/" }),
+    ).toEqual({ base: "allenheltondev.hashnode.dev", dashboardId: "626beb20b7dcabd258e7436c" });
+  });
+
+  test("keeps a blog subpath in the base", () => {
+    expect(parseHashnodeDashboardCapture(url, { publicationUrl: "https://www.example.com/blog" })).toEqual({
+      base: "example.com/blog",
+      dashboardId: "626beb20b7dcabd258e7436c",
+    });
   });
 
   test("keeps the id when the body has no publication URL", () => {
     expect(parseHashnodeDashboardCapture(url, { posts: [] })).toEqual({
-      host: null,
+      base: null,
       dashboardId: "626beb20b7dcabd258e7436c",
     });
   });
@@ -175,11 +182,19 @@ describe("hashnodeDashboardUrlFor", () => {
     );
   });
 
-  test("falls back to the only known dashboard for a custom domain", () => {
+  test("does not guess a dashboard for a post on another host", () => {
+    // Opening a.hashnode.dev's dashboard for a post elsewhere could write a
+    // same-slug post's counts from the wrong publication.
     const map = { "a.hashnode.dev": "aaaaaaaaaaaaaaaaaaaaaaaa" };
-    expect(hashnodeDashboardUrlFor("https://blog.example.com/my-post", map)).toBe(
-      dash("aaaaaaaaaaaaaaaaaaaaaaaa"),
+    expect(hashnodeDashboardUrlFor("https://blog.example.com/my-post", map)).toBeNull();
+  });
+
+  test("matches a blog mounted on a subpath, preferring the longest base", () => {
+    const map = { "example.com": "aaaaaaaaaaaaaaaaaaaaaaaa", "example.com/blog": "bbbbbbbbbbbbbbbbbbbbbbbb" };
+    expect(hashnodeDashboardUrlFor("https://example.com/blog/my-post", map)).toBe(
+      dash("bbbbbbbbbbbbbbbbbbbbbbbb"),
     );
+    expect(hashnodeDashboardUrlFor("https://example.com/my-post", map)).toBe(dash("aaaaaaaaaaaaaaaaaaaaaaaa"));
   });
 
   test("returns null when the host is unknown and several dashboards are known", () => {

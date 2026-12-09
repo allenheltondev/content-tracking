@@ -6,6 +6,7 @@
 
 import { getConfig, isConfigured } from "./config.js";
 import { adapters, PLATFORM_BUCKET } from "./adapters.js";
+import { matchCapturedRows } from "./capture-match.js";
 import {
   fetchHashnodePostMetrics,
   hashnodeDashboardUrlFor,
@@ -43,9 +44,14 @@ const FEED_ALARM = "booked:feed-refresh";
 // that don't translate to activity ids, so we resolve and cache the
 // mapping the first time the user visits any tracked post.
 const LINKEDIN_URN_MAP_KEY = "booked_linkedin_urn_map";
-// Hashnode publication host -> dashboard id, learned from the dashboard's own
-// analytics request. Lets a sync open the dashboard when the API refuses.
+// Hashnode publication base (host plus any blog subpath) -> dashboard id,
+// learned from the dashboard's own analytics request. Lets a sync open the
+// dashboard when the API refuses.
 const HASHNODE_DASHBOARDS_KEY = "booked_hashnode_dashboards";
+// post_id -> true for posts whose stats come from a self-thread rollup. A
+// per-post capture of such a post's anchor is skipped so it cannot overwrite
+// the thread totals.
+const THREAD_HEADS_KEY = "booked_thread_heads";
 
 let feed = null;
 let crossPostLinks = [];
@@ -112,22 +118,24 @@ function updateBadge() {
 
 // ---- capture handling -----------------------------------------------------
 
+// Records the dashboard a Hashnode analytics capture came from. Returns the
+// capture's publication base (null for any other capture) so its rows can be
+// scoped to that publication.
 async function rememberHashnodeDashboard(url, parsed) {
   const found = parseHashnodeDashboardCapture(url, parsed);
-  if (!found?.host) return;
+  if (!found?.base) return null;
   const stored = (await chrome.storage.local.get(HASHNODE_DASHBOARDS_KEY))[HASHNODE_DASHBOARDS_KEY] || {};
-  if (stored[found.host] === found.dashboardId) return;
-  await chrome.storage.local.set({
-    [HASHNODE_DASHBOARDS_KEY]: { ...stored, [found.host]: found.dashboardId },
-  });
+  if (stored[found.base] !== found.dashboardId) {
+    await chrome.storage.local.set({
+      [HASHNODE_DASHBOARDS_KEY]: { ...stored, [found.base]: found.dashboardId },
+    });
+  }
+  return found.base;
 }
 
 async function handleCaptured({ platform, url, body, pageUrl }) {
   const adapter = adapters[platform];
   if (!adapter) return;
-
-  await ensureFeed();
-  if (!feed?.length) return;
 
   let parsed;
   try {
@@ -136,7 +144,12 @@ async function handleCaptured({ platform, url, body, pageUrl }) {
     return;
   }
 
-  if (platform === "hashnode") await rememberHashnodeDashboard(url, parsed);
+  // Learn the dashboard before the feed check, so opening it before the first
+  // monitoring campaign exists still counts as the one-time setup.
+  const scope = platform === "hashnode" ? await rememberHashnodeDashboard(url, parsed) : null;
+
+  await ensureFeed();
+  if (!feed?.length) return;
 
   const extracted = adapter.extract(parsed);
   if (!extracted.length) return;
@@ -144,27 +157,30 @@ async function handleCaptured({ platform, url, body, pageUrl }) {
   const platformPosts = feed.filter((p) => p.platform === platform);
   if (!platformPosts.length) return;
 
-  const byNativeId = new Map();
-  for (const post of platformPosts) {
-    const id = adapter.parsePostId(post.url);
-    if (id) byNativeId.set(String(id), post);
+  const storedHeads = (await chrome.storage.local.get(THREAD_HEADS_KEY))[THREAD_HEADS_KEY] || {};
+  const { syncs, threadHeads } = matchCapturedRows({
+    platform,
+    adapter,
+    rows: extracted,
+    posts: platformPosts,
+    // Fallback target for rows without a resolvable id (common on
+    // LinkedIn/Instagram single-post views): the post for the current page.
+    pageUrl,
+    // A dashboard capture lists one publication's posts: match only those.
+    scope,
+    threadHeads: new Set(Object.keys(storedHeads)),
+  });
+  if (threadHeads.length) {
+    const next = { ...storedHeads };
+    for (const id of threadHeads) next[id] = true;
+    await chrome.storage.local.set({ [THREAD_HEADS_KEY]: next });
   }
 
-  // Fallback target: the tracked post for the page we're currently on.
-  // Used when a payload carries metrics but no resolvable id (common on
-  // LinkedIn/Instagram single-post views).
-  const pageId = adapter.parsePostId(pageUrl || "");
-  const pagePost = pageId ? byNativeId.get(String(pageId)) : null;
-
-  for (const { nativeId, metrics } of extracted) {
-    let post = nativeId != null ? byNativeId.get(String(nativeId)) : null;
-    if (!post && nativeId == null) post = pagePost;
-    if (post) {
-      const ok = await maybeSync(post, metrics);
-      // Close the tab if this capture came from a refresh we initiated.
-      // Safe to call unconditionally — it's a no-op for tabs we didn't open.
-      void closeBackgroundScrapeTab(post.post_id, ok);
-    }
+  for (const { post, metrics } of syncs) {
+    const ok = await maybeSync(post, metrics);
+    // Close the tab if this capture came from a refresh we initiated.
+    // Safe to call unconditionally: it's a no-op for tabs we didn't open.
+    void closeBackgroundScrapeTab(post.post_id, ok);
   }
 }
 
@@ -364,6 +380,19 @@ const MAX_CONCURRENT_SCRAPE_TABS = 5;
 let syncGroupId = null; // tabGroups id for the active sweep, if any
 const syncQueue = []; // pending { post, url } waiting for a free tab slot
 let openingCount = 0; // tabs mid-creation, reserved against the concurrency cap
+// post_ids whose scrape tab is mid-creation. ACTIVE_SCRAPE_TABS only learns a
+// post once its tab exists, so this closes the gap for duplicate checks.
+const OPENING_SCRAPE_POSTS = new Set();
+
+// True when the post already has a scrape queued, opening, or open. That
+// scrape reports to any sweep through the usual hooks, so a caller joins it.
+function isScrapePending(postId) {
+  return (
+    ACTIVE_SCRAPE_TABS.has(postId) ||
+    OPENING_SCRAPE_POSTS.has(postId) ||
+    syncQueue.some((q) => q.post.post_id === postId)
+  );
+}
 
 // Fold a freshly opened scrape tab into the shared "Booked" group, creating and
 // labeling the group the first time. The group id is reused across the sweep; if
@@ -398,11 +427,14 @@ function pumpSyncQueue() {
     ACTIVE_SCRAPE_TABS.size + openingCount < MAX_CONCURRENT_SCRAPE_TABS
   ) {
     const next = syncQueue.shift();
-    // A live tab for this post reports to any sweep itself when it closes.
-    if (ACTIVE_SCRAPE_TABS.has(next.post.post_id)) continue;
+    // A live or opening tab for this post reports to any sweep itself.
+    if (ACTIVE_SCRAPE_TABS.has(next.post.post_id) || OPENING_SCRAPE_POSTS.has(next.post.post_id)) {
+      continue;
+    }
     // Reserve the slot synchronously so the loop can't overshoot the cap while
     // chrome.tabs.create is still in flight.
     openingCount += 1;
+    OPENING_SCRAPE_POSTS.add(next.post.post_id);
     openScrapeTab(next.post, next.url, { group: true })
       .catch((err) => {
         console.warn("[booked] sync scrape failed:", err);
@@ -410,6 +442,7 @@ function pumpSyncQueue() {
       })
       .then((opened) => {
         openingCount -= 1;
+        OPENING_SCRAPE_POSTS.delete(next.post.post_id);
         // No tab was opened and none is live for the post (create failed):
         // it is out of the pipeline. An opened tab reports for itself, even
         // if it already synced and closed while it was being grouped.
@@ -581,7 +614,8 @@ async function queueHashnodeDashboard(post) {
     );
     return false;
   }
-  if (!ACTIVE_SCRAPE_TABS.has(post.post_id)) {
+  // A scrape already queued, opening, or open for the post reports for it.
+  if (!isScrapePending(post.post_id)) {
     syncQueue.push({ post, url });
     pumpSyncQueue();
   }
@@ -688,10 +722,6 @@ async function syncAllContent() {
     if (seen.has(post.post_id)) continue;
     seen.add(post.post_id);
 
-    if (post.platform === "hashnode") direct += 1;
-    const url = await scrapeUrlForPost(post, urnMap);
-    if (!url) continue;
-
     // Drop a stale tracking entry whose tab is already gone so the post can be
     // re-swept; skip one whose tab is still live (a sweep already in progress).
     const existing = ACTIVE_SCRAPE_TABS.get(post.post_id);
@@ -704,6 +734,14 @@ async function syncAllContent() {
         ACTIVE_SCRAPE_TABS.delete(post.post_id);
       }
     }
+    // Checked before scrapeUrlForPost, which starts a Hashnode direct sync:
+    // a post already queued or opening is left to that scrape.
+    if (isScrapePending(post.post_id)) continue;
+
+    if (post.platform === "hashnode") direct += 1;
+    const url = await scrapeUrlForPost(post, urnMap);
+    if (!url) continue;
+
     // Bypass the 5-min recent-scrape guard so an explicit full sync always runs.
     RECENT_AUTO_SCRAPES.delete(post.post_id);
 
@@ -762,7 +800,11 @@ function persistSweeps() {
 // Posts already in the tab pipeline: a live scrape tab or a queued entry. A
 // sweep joins them instead of opening a second tab.
 function busyPostIds() {
-  return new Set([...ACTIVE_SCRAPE_TABS.keys(), ...syncQueue.map((q) => q.post.post_id)]);
+  return new Set([
+    ...ACTIVE_SCRAPE_TABS.keys(),
+    ...OPENING_SCRAPE_POSTS,
+    ...syncQueue.map((q) => q.post.post_id),
+  ]);
 }
 
 // Report the sweep finished. The tracker hands out each campaign once, so the
@@ -812,8 +854,10 @@ async function sweepPostDone(postId, ok = true) {
 //   tab     needs a scrape tab at `url`
 //   none    cannot be scraped (e.g. an unresolved LinkedIn slug)
 async function planSweepPost(post, urnMap, busy) {
-  if (post.platform === "hashnode") return { post, kind: "direct" };
+  // Checked first: a Hashnode post can already have a dashboard tab in the
+  // scrape pipeline from an earlier fallback.
   if (busy.has(post.post_id)) return { post, kind: "joined" };
+  if (post.platform === "hashnode") return { post, kind: "direct" };
   const url = await scrapeUrlForPost(post, urnMap);
   return url ? { post, kind: "tab", url } : { post, kind: "none" };
 }

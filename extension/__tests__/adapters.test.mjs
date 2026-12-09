@@ -317,6 +317,7 @@ describe("bluesky adapter", () => {
       {
         nativeId: "3mlszz4pbz22x",
         metrics: { likes: 3, reposts: 0, quotes: 0, bookmarks: 0, replies: 0 },
+        aggregate: true,
       },
     ]);
   });
@@ -368,6 +369,7 @@ describe("bluesky adapter", () => {
       {
         nativeId: "aaa",
         metrics: { likes: 1, reposts: 0, quotes: 0, bookmarks: 1, replies: 1 },
+        aggregate: true,
       },
     ]);
   });
@@ -456,7 +458,7 @@ describe("bluesky adapter", () => {
     });
     const body = { thread: [post("aaa", null, 500, 0), post("bbb", "aaa", 120, 1)] };
     expect(adapters.bluesky.extract(body)).toEqual([
-      { nativeId: "aaa", metrics: { likes: 0, views: 620, replies: 0 } },
+      { nativeId: "aaa", metrics: { likes: 0, views: 620, replies: 0 }, aggregate: true },
     ]);
   });
 

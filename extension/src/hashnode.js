@@ -7,6 +7,7 @@
 // the Hashnode dashboard open.
 
 import { adapters, HASHNODE_GQL_URL, HASHNODE_STATS_QUERY, hashnodeStatsTargets } from "./adapters.js";
+import { postInPublication, publicationBase } from "./capture-match.js";
 
 export class HashnodeApiError extends Error {
   constructor(message, code) {
@@ -80,43 +81,33 @@ export async function fetchHashnodePostMetrics(postUrl, { fetchImpl = fetch } = 
 // A publication without Pro gets FORBIDDEN from the GraphQL API, but the
 // author's own dashboard analytics page still lists per-post counts from
 // hashnode.com/api/publications/{id}/analytics?type=posts. The worker learns
-// the {id} from that request the first time the author opens the dashboard,
-// keyed by the publication host, and opens the dashboard in a background tab
-// for later syncs.
+// the {id} from that request when the author opens the dashboard, keyed by
+// the publication base the response reports (publicationUrl), and opens the
+// dashboard in a background tab for later syncs. A post is only ever matched
+// to the publication whose base it sits under; no alias is guessed, so a
+// custom domain counts once Hashnode reports it as the publicationUrl.
 
 const DASHBOARD_ANALYTICS_RE = /hashnode\.com\/api\/publications\/([0-9a-f]{24})\/analytics/i;
 
-// Reads { host, dashboardId } from a captured dashboard analytics response,
-// or null when the capture is anything else.
+// Reads { base, dashboardId } from a captured dashboard analytics response,
+// or null when the capture is anything else. `base` is null when the body
+// names no publication URL.
 export function parseHashnodeDashboardCapture(url, body) {
   const m = DASHBOARD_ANALYTICS_RE.exec(url || "");
   if (!m) return null;
-  let host = null;
-  try {
-    host = body?.publicationUrl ? new URL(body.publicationUrl).hostname.toLowerCase() : null;
-  } catch {
-    host = null;
-  }
-  return { host, dashboardId: m[1].toLowerCase() };
+  const base = typeof body?.publicationUrl === "string" ? publicationBase(body.publicationUrl) : null;
+  return { base, dashboardId: m[1].toLowerCase() };
 }
 
 // The dashboard analytics page to open for a tracked post, given the learned
-// host -> dashboard id map. Matches the post's host first; a post on a
-// custom domain falls back to the only known dashboard when there is just
-// one. Returns null when no dashboard is known for the post.
+// publication base -> dashboard id map. The longest base the post sits under
+// wins. Returns null when no learned publication contains the post.
 export function hashnodeDashboardUrlFor(postUrl, dashboards) {
-  const entries = Object.entries(dashboards || {});
-  if (!entries.length) return null;
-  let host = null;
-  try {
-    host = new URL(postUrl).hostname.toLowerCase();
-  } catch {
-    return null;
+  let best = null;
+  for (const [base, id] of Object.entries(dashboards || {})) {
+    if (postInPublication(postUrl, base) && (!best || base.length > best.base.length)) {
+      best = { base, id };
+    }
   }
-  let id = dashboards[host];
-  if (!id) {
-    const ids = new Set(entries.map(([, v]) => v));
-    if (ids.size === 1) id = [...ids][0];
-  }
-  return id ? `https://hashnode.com/dashboards/${id}/analytics` : null;
+  return best ? `https://hashnode.com/dashboards/${best.id}/analytics` : null;
 }

@@ -334,7 +334,9 @@ function extractBlueskyThreadV2(items) {
   num(metrics, "views", sumBskyCount(opPosts, "viewCount"));
   if (replyTotal !== null) num(metrics, "replies", Math.max(0, replyTotal - continuations));
   if (Object.keys(metrics).length === 0) return [];
-  return [{ nativeId, metrics }];
+  // A rollup over several posts is flagged so the worker keeps it from being
+  // overwritten by a later per-post capture of the anchor alone (a feed row).
+  return opPosts.length > 1 ? [{ nativeId, metrics, aggregate: true }] : [{ nativeId, metrics }];
 }
 
 const bluesky = {
