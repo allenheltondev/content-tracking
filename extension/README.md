@@ -23,7 +23,7 @@ page in a background tab, syncs, and closes it — your current tab is left
 alone. This is also what the dashboard's **Refresh Stats** button drives.
 
 Hashnode has no stats page to open, so it syncs two other ways. **Sync now**,
-**Refresh Stats**, and sweeps ask Hashnode's GraphQL API (`gql.hashnode.com`)
+**Refresh Stats**, and sweeps ask Hashnode's GraphQL API (`gql-beta.hashnode.com`)
 for each tracked post by its blog host and slug, with no tab. Custom domains
 work because the query uses the host from the post URL. Hashnode answers these
 queries only for publications on a Pro plan. For any other publication the

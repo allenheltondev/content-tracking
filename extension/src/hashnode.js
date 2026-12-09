@@ -17,14 +17,25 @@ export class HashnodeApiError extends Error {
 }
 
 async function queryPost(fetchImpl, host, slug) {
-  const res = await fetchImpl(HASHNODE_GQL_URL, {
-    method: "POST",
-    // Sends the user's Hashnode session cookies if Hashnode accepts them for
-    // API reads. The query is read-only.
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ query: HASHNODE_STATS_QUERY, variables: { host, slug } }),
-  });
+  let res;
+  try {
+    res = await fetchImpl(HASHNODE_GQL_URL, {
+      method: "POST",
+      // Sends the user's Hashnode session cookies if Hashnode accepts them for
+      // API reads. The query is read-only.
+      credentials: "include",
+      // A moved endpoint answers with a redirect to an HTML page. Following it
+      // turns the POST into a GET and surfaces as an unparseable 200, so fail
+      // on the redirect itself.
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: HASHNODE_STATS_QUERY, variables: { host, slug } }),
+    });
+  } catch (err) {
+    throw new HashnodeApiError(
+      `Hashnode API: request to ${HASHNODE_GQL_URL} failed (redirected or unreachable): ${err?.message || err}`,
+    );
+  }
   const text = await res.text();
   let parsed = null;
   try {
@@ -34,6 +45,11 @@ async function queryPost(fetchImpl, host, slug) {
   }
   if (parsed?.errors?.length) {
     const first = parsed.errors[0];
+    // An unknown host comes back as a NOT_FOUND error on `publication`. Treat
+    // it like a null publication so the caller can try the next host form.
+    if (first?.extensions?.code === "NOT_FOUND" && parsed?.data?.publication === null) {
+      return parsed;
+    }
     throw new HashnodeApiError(
       `Hashnode API: ${first?.message || "request failed"}`,
       first?.extensions?.code,

@@ -569,10 +569,10 @@ const devto = {
 // on either a hashnode.dev subdomain or the author's custom domain. Two sources
 // feed this adapter, and both carry Hashnode's GraphQL Post nodes ({ slug,
 // views, reactionCount, responseCount, replyCount }):
-//   - the background worker's own query to gql.hashnode.com
+//   - the background worker's own query to gql-beta.hashnode.com
 //     (HASHNODE_STATS_QUERY via src/hashnode.js), which Hashnode only answers
 //     for publications on a Pro plan;
-//   - passive capture of the dashboard's own gql.hashnode.com traffic (and the
+//   - passive capture of the dashboard's own GraphQL traffic (and the
 //     legacy /ajax/user/post-stats list, { posts: [{ slug, views }] }) while
 //     the author has the dashboard open.
 // The same post can appear more than once in one payload (a list row and a
@@ -627,10 +627,12 @@ const hashnode = {
   },
 };
 
-// The query the background worker sends to gql.hashnode.com for one tracked
+// The query the background worker sends to Hashnode's GraphQL API for one tracked
 // post. `host` is the publication host (a hashnode.dev subdomain or a custom
 // domain) and `slug` the post slug, both taken from the tracked post URL.
-export const HASHNODE_GQL_URL = "https://gql.hashnode.com/";
+// gql.hashnode.com now 301-redirects every request to an announcement page;
+// the API itself answers on gql-beta.hashnode.com.
+export const HASHNODE_GQL_URL = "https://gql-beta.hashnode.com/";
 export const HASHNODE_STATS_QUERY =
   "query BookedPostStats($host: String!, $slug: String!) { publication(host: $host) { id post(slug: $slug) { id slug views reactionCount responseCount replyCount } } }";
 
@@ -696,5 +698,5 @@ export const CAPTURE_PATTERNS = {
   devto: ["/api/analytics", "/api/articles"],
   // Hashnode's dashboard reads post data from gql.hashnode.com. The legacy
   // dashboard used the private /ajax/user/post-stats list.
-  hashnode: ["/ajax/user/post-stats", "gql.hashnode.com"],
+  hashnode: ["/ajax/user/post-stats", "gql.hashnode.com", "gql-beta.hashnode.com"],
 };

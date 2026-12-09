@@ -47,6 +47,54 @@ describe("fetchHashnodePostMetrics", () => {
     expect(hosts).toEqual(["example.com/blog", "example.com"]);
   });
 
+  test("falls back to the bare host when the subpath host comes back NOT_FOUND", async () => {
+    // Hashnode reports an unknown host as a NOT_FOUND error, not a bare null.
+    const hosts = [];
+    const fetchImpl = async (_url, init) => {
+      const { host } = JSON.parse(init.body).variables;
+      hosts.push(host);
+      if (host === "example.com/blog") {
+        return jsonResponse({
+          errors: [
+            { message: "Publication not found", extensions: { code: "NOT_FOUND" }, path: ["publication"] },
+          ],
+          data: { publication: null },
+        });
+      }
+      return jsonResponse({ data: { publication: { id: "x", post: { slug: "my-post", views: 5 } } } });
+    };
+
+    await expect(
+      fetchHashnodePostMetrics("https://example.com/blog/my-post", { fetchImpl }),
+    ).resolves.toEqual({ views: 5 });
+    expect(hosts).toEqual(["example.com/blog", "example.com"]);
+  });
+
+  test("returns null when no host form is a publication", async () => {
+    const fetchImpl = async () =>
+      jsonResponse({
+        errors: [{ message: "Publication not found", extensions: { code: "NOT_FOUND" } }],
+        data: { publication: null },
+      });
+    await expect(
+      fetchHashnodePostMetrics("https://not-hashnode.example/my-post", { fetchImpl }),
+    ).resolves.toBeNull();
+  });
+
+  test("refuses redirects and reports a failed request clearly", async () => {
+    let init;
+    const fetchImpl = async (_url, i) => {
+      init = i;
+      throw new TypeError("Failed to fetch");
+    };
+    const err = await fetchHashnodePostMetrics("https://allen.hashnode.dev/my-post", { fetchImpl }).catch(
+      (e) => e,
+    );
+    expect(init.redirect).toBe("error");
+    expect(err).toBeInstanceOf(HashnodeApiError);
+    expect(err.message).toMatch(/redirected or unreachable/);
+  });
+
   test("returns null when the publication has no such post", async () => {
     const fetchImpl = async () => jsonResponse({ data: { publication: { id: "x", post: null } } });
     await expect(

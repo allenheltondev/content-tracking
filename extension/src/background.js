@@ -635,15 +635,18 @@ async function refreshStaleForCampaign(campaignId) {
 // can acknowledge the sweep.
 async function syncAllContent() {
   await ensureFeed(true);
-  if (!feed?.length) return { triggered: 0, total: 0 };
+  if (!feed?.length) return { triggered: 0, direct: 0, total: 0 };
 
   const urnMap = await getLinkedInUrnMap();
   const seen = new Set();
   let triggered = 0;
+  // Hashnode posts sync through a direct API query and open no tab.
+  let direct = 0;
   for (const post of feed) {
     if (seen.has(post.post_id)) continue;
     seen.add(post.post_id);
 
+    if (post.platform === "hashnode") direct += 1;
     const url = await scrapeUrlForPost(post, urnMap);
     if (!url) continue;
 
@@ -667,7 +670,7 @@ async function syncAllContent() {
   }
 
   pumpSyncQueue();
-  return { triggered, total: feed.length };
+  return { triggered, direct, total: feed.length };
 }
 
 async function closeBackgroundScrapeTab(postId, ok = true) {

@@ -725,7 +725,7 @@ describe("hashnode adapter", () => {
   });
 
   test("extract reads a publication.post response with every count", () => {
-    // Shape of the gql.hashnode.com response to HASHNODE_STATS_QUERY.
+    // Shape of the Hashnode GraphQL response to HASHNODE_STATS_QUERY.
     const body = {
       data: {
         publication: {
@@ -826,8 +826,9 @@ describe("CAPTURE_PATTERNS", () => {
     }
   });
 
-  test("a dashboard request to gql.hashnode.com matches a Hashnode pattern", () => {
-    const url = "https://gql.hashnode.com/";
-    expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+  test("dashboard requests to either Hashnode GraphQL host match a Hashnode pattern", () => {
+    for (const url of ["https://gql.hashnode.com/", "https://gql-beta.hashnode.com/"]) {
+      expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+    }
   });
 });

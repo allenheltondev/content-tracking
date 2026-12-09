@@ -33,6 +33,7 @@
     // Hashnode dashboard post stats.
     "/ajax/user/post-stats",
     "gql.hashnode.com",
+    "gql-beta.hashnode.com",
   ];
 
   function shouldCapture(url) {
