@@ -402,6 +402,64 @@ describe("bluesky adapter", () => {
     ]);
   });
 
+  test("extract maps an author-only viewCount to views on a feed post", () => {
+    // postView.viewCount only appears when the signed-in viewer is the
+    // author. A post without it writes no views key.
+    const body = {
+      feed: [
+        {
+          post: {
+            uri: "at://did:plc:abc123/app.bsky.feed.post/aaaaaaaaaaaa",
+            replyCount: 1,
+            repostCount: 2,
+            likeCount: 10,
+            quoteCount: 0,
+            viewCount: 1234,
+          },
+        },
+        {
+          post: {
+            uri: "at://did:plc:other/app.bsky.feed.post/bbbbbbbbbbbb",
+            replyCount: 0,
+            repostCount: 0,
+            likeCount: 4,
+            quoteCount: 0,
+          },
+        },
+      ],
+    };
+    expect(adapters.bluesky.extract(body)).toEqual([
+      {
+        nativeId: "aaaaaaaaaaaa",
+        metrics: { likes: 10, reposts: 2, replies: 1, quotes: 0, views: 1234 },
+      },
+      { nativeId: "bbbbbbbbbbbb", metrics: { likes: 4, reposts: 0, replies: 0, quotes: 0 } },
+    ]);
+  });
+
+  test("extract sums viewCount across a self-thread onto the anchor", () => {
+    const DID = "did:plc:op";
+    const uri = (rkey) => `at://${DID}/app.bsky.feed.post/${rkey}`;
+    const post = (rkey, parent, viewCount, depth) => ({
+      uri: uri(rkey),
+      depth,
+      value: {
+        post: {
+          uri: uri(rkey),
+          author: { did: DID },
+          record: parent ? { reply: { parent: { uri: uri(parent) } } } : {},
+          likeCount: 0,
+          replyCount: parent ? 0 : 1,
+          viewCount,
+        },
+      },
+    });
+    const body = { thread: [post("aaa", null, 500, 0), post("bbb", "aaa", 120, 1)] };
+    expect(adapters.bluesky.extract(body)).toEqual([
+      { nativeId: "aaa", metrics: { likes: 0, views: 620, replies: 0 } },
+    ]);
+  });
+
   test("extract ignores feed-generator views that carry a likeCount", () => {
     // Feed generators are liked too, but their uri is an app.bsky.feed.generator
     // record — not a post — so they must not be mistaken for tracked posts.

@@ -267,6 +267,11 @@ const instagram = {
 // rkey as its trailing segment (bsky.app/profile/{handle|did}/post/{rkey}),
 // so the rkey is the stable key that ties a tracked post's URL to the `uri`
 // carried on every postView the AppView hands back.
+//
+// postView.viewCount is optional. Logged-out responses omit it and bsky.app
+// only shows it to the post's author, so expect it only when the extension
+// user is signed in as the author. It maps to "views", the reach key the
+// reports read; a capture without it writes no "views" key.
 const BSKY_POST_RE = /\/(?:app\.bsky\.feed\.)?post\/([^/?#]+)/;
 
 // Sum a numeric postView count across posts, returning null when none of
@@ -326,6 +331,7 @@ function extractBlueskyThreadV2(items) {
   num(metrics, "reposts", sumBskyCount(opPosts, "repostCount"));
   num(metrics, "quotes", sumBskyCount(opPosts, "quoteCount"));
   num(metrics, "bookmarks", sumBskyCount(opPosts, "bookmarkCount"));
+  num(metrics, "views", sumBskyCount(opPosts, "viewCount"));
   if (replyTotal !== null) num(metrics, "replies", Math.max(0, replyTotal - continuations));
   if (Object.keys(metrics).length === 0) return [];
   return [{ nativeId, metrics }];
@@ -360,7 +366,8 @@ const bluesky = {
         typeof node.repostCount === "number" ||
         typeof node.replyCount === "number" ||
         typeof node.quoteCount === "number" ||
-        typeof node.bookmarkCount === "number";
+        typeof node.bookmarkCount === "number" ||
+        typeof node.viewCount === "number";
       if (!hasCounts) return;
 
       const nativeId = m[1];
@@ -372,6 +379,7 @@ const bluesky = {
       num(metrics, "replies", node.replyCount);
       num(metrics, "quotes", node.quoteCount);
       num(metrics, "bookmarks", node.bookmarkCount);
+      num(metrics, "views", node.viewCount);
       if (Object.keys(metrics).length === 0) return;
 
       seen.add(nativeId);
