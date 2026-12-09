@@ -7,10 +7,12 @@
 import { getConfig, isConfigured } from "./config.js";
 import { adapters, PLATFORM_BUCKET } from "./adapters.js";
 import { matchCapturedRows } from "./capture-match.js";
+import { createPostWriter, createThreadHeadStore } from "./capture-writer.js";
 import {
   fetchHashnodePostMetrics,
   hashnodeDashboardUrlFor,
   parseHashnodeDashboardCapture,
+  resolveHashnodeDashboardBase,
 } from "./hashnode.js";
 import {
   getMonitoringWorkingSet,
@@ -118,19 +120,20 @@ function updateBadge() {
 
 // ---- capture handling -----------------------------------------------------
 
-// Records the dashboard a Hashnode analytics capture came from. Returns the
-// capture's publication base (null for any other capture) so its rows can be
-// scoped to that publication.
+// Records the dashboard a Hashnode analytics capture came from. Returns
+// { dashboard: false } for any other capture, and for a dashboard capture
+// { dashboard: true, base } where base is the publication its rows belong to,
+// or null when no single publication can be identified.
 async function rememberHashnodeDashboard(url, parsed) {
   const found = parseHashnodeDashboardCapture(url, parsed);
-  if (!found?.base) return null;
+  if (!found) return { dashboard: false, base: null };
   const stored = (await chrome.storage.local.get(HASHNODE_DASHBOARDS_KEY))[HASHNODE_DASHBOARDS_KEY] || {};
-  if (stored[found.base] !== found.dashboardId) {
+  if (found.base && stored[found.base] !== found.dashboardId) {
     await chrome.storage.local.set({
       [HASHNODE_DASHBOARDS_KEY]: { ...stored, [found.base]: found.dashboardId },
     });
   }
-  return found.base;
+  return { dashboard: true, base: resolveHashnodeDashboardBase(found, stored) };
 }
 
 async function handleCaptured({ platform, url, body, pageUrl }) {
@@ -146,7 +149,17 @@ async function handleCaptured({ platform, url, body, pageUrl }) {
 
   // Learn the dashboard before the feed check, so opening it before the first
   // monitoring campaign exists still counts as the one-time setup.
-  const scope = platform === "hashnode" ? await rememberHashnodeDashboard(url, parsed) : null;
+  let scope = null;
+  if (platform === "hashnode") {
+    const dash = await rememberHashnodeDashboard(url, parsed);
+    // A dashboard capture lists one publication's posts by slug. Without
+    // knowing which publication, a slug could match another blog's post.
+    if (dash.dashboard && !dash.base) {
+      console.warn("[booked] hashnode: dashboard capture without a known publication; skipped:", url);
+      return;
+    }
+    scope = dash.base;
+  }
 
   await ensureFeed();
   if (!feed?.length) return;
@@ -157,8 +170,7 @@ async function handleCaptured({ platform, url, body, pageUrl }) {
   const platformPosts = feed.filter((p) => p.platform === platform);
   if (!platformPosts.length) return;
 
-  const storedHeads = (await chrome.storage.local.get(THREAD_HEADS_KEY))[THREAD_HEADS_KEY] || {};
-  const { syncs, threadHeads } = matchCapturedRows({
+  const syncs = matchCapturedRows({
     platform,
     adapter,
     rows: extracted,
@@ -168,16 +180,13 @@ async function handleCaptured({ platform, url, body, pageUrl }) {
     pageUrl,
     // A dashboard capture lists one publication's posts: match only those.
     scope,
-    threadHeads: new Set(Object.keys(storedHeads)),
   });
-  if (threadHeads.length) {
-    const next = { ...storedHeads };
-    for (const id of threadHeads) next[id] = true;
-    await chrome.storage.local.set({ [THREAD_HEADS_KEY]: next });
-  }
 
-  for (const { post, metrics } of syncs) {
-    const ok = await maybeSync(post, metrics);
+  for (const { post, metrics, aggregate } of syncs) {
+    const ok = await maybeSync(post, metrics, { aggregate });
+    // A skipped per-post row leaves any scrape tab open for the thread
+    // capture that carries the post's totals.
+    if (ok === "skipped") continue;
     // Close the tab if this capture came from a refresh we initiated.
     // Safe to call unconditionally: it's a no-op for tabs we didn't open.
     void closeBackgroundScrapeTab(post.post_id, ok);
@@ -198,16 +207,20 @@ function shallowEqual(a, b) {
 // stale snapshot, and since the API replaces the analytics map wholesale
 // the later PUT would drop the other's keys. Chaining per post id forces
 // the second sync to read the first's result before merging.
-const syncChains = new Map();
+//
+// The same serialized step decides self-thread authority: a per-post row for a
+// thread head is skipped, and an aggregate row makes its post a head only once
+// its write succeeded (see capture-writer.js).
+const threadHeads = createThreadHeadStore({
+  load: async () => (await chrome.storage.local.get(THREAD_HEADS_KEY))[THREAD_HEADS_KEY] || {},
+  save: (heads) => chrome.storage.local.set({ [THREAD_HEADS_KEY]: heads }),
+});
+const writePost = createPostWriter({ write: (post, metrics) => syncPost(post, metrics), heads: threadHeads });
 
-function maybeSync(post, metrics) {
-  const prior = syncChains.get(post.post_id) || Promise.resolve();
-  const run = prior.catch(() => {}).then(() => syncPost(post, metrics));
-  syncChains.set(post.post_id, run);
-  run.finally(() => {
-    if (syncChains.get(post.post_id) === run) syncChains.delete(post.post_id);
-  });
-  return run;
+// Resolves true/false like syncPost, or "skipped" when a per-post row was
+// dropped in favor of a post's thread totals.
+function maybeSync(post, metrics, { aggregate = false } = {}) {
+  return writePost(post, metrics, { aggregate });
 }
 
 // Resolves true when the post's stats are on the server (written now, or

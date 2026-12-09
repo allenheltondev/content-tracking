@@ -18,12 +18,16 @@ export function publicationBase(url) {
 }
 
 // True when `postUrl` is a post on the publication at `base` (from
-// publicationBase): same host, and under the base's subpath when it has one.
+// publicationBase). Hashnode post URLs are the publication URL plus one slug
+// segment, so the post must sit directly under the base: a root publication
+// at example.com does not claim example.com/blog/my-post, which belongs to a
+// publication at example.com/blog.
 export function postInPublication(postUrl, base) {
   if (!base) return false;
   const postBase = publicationBase(postUrl);
-  if (!postBase) return false;
-  return postBase.startsWith(`${base}/`);
+  if (!postBase || !postBase.startsWith(`${base}/`)) return false;
+  const rest = postBase.slice(base.length + 1);
+  return rest.length > 0 && !rest.includes("/");
 }
 
 function normalizedPostUrl(url) {
@@ -47,24 +51,11 @@ const AMBIGUOUS_SLUG_PLATFORMS = new Set(["hashnode"]);
 //   posts        tracked posts for this platform
 //   pageUrl      the page the capture came from (fallback for id-less rows)
 //   scope        optional publication base: only posts on it can match
-//   threadHeads  post ids whose metrics come from a thread rollup
 //
-// A row flagged `aggregate` carries a whole self-thread's totals for its
-// anchor. A post that has received one is a thread head: a later per-post
-// row (a feed capture of just the anchor) would overwrite the totals with the
-// anchor's own counts, so it is skipped.
-//
-// Returns { syncs: [{ post, metrics }], threadHeads: [post_id] } where
-// threadHeads lists posts newly marked by an aggregate row.
-export function matchCapturedRows({
-  platform,
-  adapter,
-  rows,
-  posts,
-  pageUrl,
-  scope = null,
-  threadHeads = new Set(),
-}) {
+// Returns [{ post, metrics, aggregate }]. `aggregate` marks a row carrying a
+// whole self-thread's totals; the writer (capture-writer.js) decides, per
+// post and serialized with the write, whether a row may overwrite them.
+export function matchCapturedRows({ platform, adapter, rows, posts, pageUrl, scope = null }) {
   const inScope = scope ? posts.filter((p) => postInPublication(p.url, scope)) : posts;
   const byNativeId = new Map();
   for (const post of inScope) {
@@ -86,18 +77,10 @@ export function matchCapturedRows({
 
   const pageId = adapter.parsePostId(pageUrl || "");
   const syncs = [];
-  const marked = [];
   for (const { nativeId, metrics, aggregate } of rows) {
     let targets = nativeId != null ? resolve(nativeId) : [];
     if (!targets.length && nativeId == null && pageId != null) targets = resolve(pageId);
-    for (const post of targets) {
-      if (aggregate) {
-        if (!threadHeads.has(post.post_id)) marked.push(post.post_id);
-      } else if (threadHeads.has(post.post_id)) {
-        continue;
-      }
-      syncs.push({ post, metrics });
-    }
+    for (const post of targets) syncs.push({ post, metrics, aggregate: aggregate === true });
   }
-  return { syncs, threadHeads: marked };
+  return syncs;
 }

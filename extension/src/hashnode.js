@@ -99,6 +99,19 @@ export function parseHashnodeDashboardCapture(url, body) {
   return { base, dashboardId: m[1].toLowerCase() };
 }
 
+// The publication base a dashboard capture belongs to. Uses the base the
+// response names; failing that, the single base already learned for the same
+// dashboard id. Null when neither identifies one publication, and then the
+// capture must not be matched at all.
+export function resolveHashnodeDashboardBase(found, dashboards) {
+  if (!found) return null;
+  if (found.base) return found.base;
+  const bases = Object.entries(dashboards || {})
+    .filter(([, id]) => id === found.dashboardId)
+    .map(([base]) => base);
+  return bases.length === 1 ? bases[0] : null;
+}
+
 // The dashboard analytics page to open for a tracked post, given the learned
 // publication base -> dashboard id map. The longest base the post sits under
 // wins. Returns null when no learned publication contains the post.
