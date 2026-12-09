@@ -6,7 +6,11 @@
 
 import { getConfig, isConfigured } from "./config.js";
 import { adapters, PLATFORM_BUCKET } from "./adapters.js";
-import { fetchHashnodePostMetrics } from "./hashnode.js";
+import {
+  fetchHashnodePostMetrics,
+  hashnodeDashboardUrlFor,
+  parseHashnodeDashboardCapture,
+} from "./hashnode.js";
 import {
   getMonitoringWorkingSet,
   putAnalytics,
@@ -39,6 +43,9 @@ const FEED_ALARM = "booked:feed-refresh";
 // that don't translate to activity ids, so we resolve and cache the
 // mapping the first time the user visits any tracked post.
 const LINKEDIN_URN_MAP_KEY = "booked_linkedin_urn_map";
+// Hashnode publication host -> dashboard id, learned from the dashboard's own
+// analytics request. Lets a sync open the dashboard when the API refuses.
+const HASHNODE_DASHBOARDS_KEY = "booked_hashnode_dashboards";
 
 let feed = null;
 let crossPostLinks = [];
@@ -105,7 +112,17 @@ function updateBadge() {
 
 // ---- capture handling -----------------------------------------------------
 
-async function handleCaptured({ platform, body, pageUrl }) {
+async function rememberHashnodeDashboard(url, parsed) {
+  const found = parseHashnodeDashboardCapture(url, parsed);
+  if (!found?.host) return;
+  const stored = (await chrome.storage.local.get(HASHNODE_DASHBOARDS_KEY))[HASHNODE_DASHBOARDS_KEY] || {};
+  if (stored[found.host] === found.dashboardId) return;
+  await chrome.storage.local.set({
+    [HASHNODE_DASHBOARDS_KEY]: { ...stored, [found.host]: found.dashboardId },
+  });
+}
+
+async function handleCaptured({ platform, url, body, pageUrl }) {
   const adapter = adapters[platform];
   if (!adapter) return;
 
@@ -118,6 +135,8 @@ async function handleCaptured({ platform, body, pageUrl }) {
   } catch {
     return;
   }
+
+  if (platform === "hashnode") await rememberHashnodeDashboard(url, parsed);
 
   const extracted = adapter.extract(parsed);
   if (!extracted.length) return;
@@ -520,7 +539,9 @@ async function maybeAutoScrape(tabUrl) {
 // (syncHashnodeDirect) and gets no tab. A sweep waits on the returned promise.
 const HASHNODE_IN_FLIGHT = new Map(); // post_id -> Promise<boolean>
 
-// Resolves true when the post's stats reached the API. A second caller for a
+// Resolves true when the post's stats reached the API and false when they did
+// not. Resolves "tab" when the API refused and the post went to a dashboard
+// tab instead; that tab reports to any sweep itself. A second caller for a
 // post already in flight gets the same promise.
 function syncHashnodeDirect(post) {
   const existing = HASHNODE_IN_FLIGHT.get(post.post_id);
@@ -537,13 +558,34 @@ async function runHashnodeDirect(post) {
     console.warn("[booked] hashnode: post not found via API:", post.url);
     return false;
   } catch (err) {
-    // FORBIDDEN means the publication has no Pro plan. Passive capture from
-    // the Hashnode dashboard still works for it.
+    // FORBIDDEN means the publication has no Pro plan. The author's dashboard
+    // still lists the counts, so open it in a background tab when we know it.
+    if (err?.code === "FORBIDDEN" && (await queueHashnodeDashboard(post))) return "tab";
     console.warn("[booked] hashnode direct sync failed:", post.url, String(err?.message || err));
     return false;
   } finally {
     HASHNODE_IN_FLIGHT.delete(post.post_id);
   }
+}
+
+// Queues a background tab on the dashboard analytics page for a Hashnode
+// post. False when no dashboard is known yet: the author has to open it once.
+async function queueHashnodeDashboard(post) {
+  const dashboards =
+    (await chrome.storage.local.get(HASHNODE_DASHBOARDS_KEY))[HASHNODE_DASHBOARDS_KEY] || {};
+  const url = hashnodeDashboardUrlFor(post.url, dashboards);
+  if (!url) {
+    console.warn(
+      "[booked] hashnode: no Pro plan and no known dashboard. Open your Hashnode dashboard analytics once:",
+      post.url,
+    );
+    return false;
+  }
+  if (!ACTIVE_SCRAPE_TABS.has(post.post_id)) {
+    syncQueue.push({ post, url });
+    pumpSyncQueue();
+  }
+  return true;
 }
 
 async function scrapeUrlForPost(post, urnMap) {
@@ -782,7 +824,9 @@ function dispatchSweepPlans(plans) {
   for (const plan of plans) {
     const postId = plan.post.post_id;
     if (plan.kind === "direct") {
-      void syncHashnodeDirect(plan.post).then((ok) => sweepPostDone(postId, ok));
+      void syncHashnodeDirect(plan.post).then((ok) => {
+        if (ok !== "tab") void sweepPostDone(postId, ok);
+      });
     } else if (plan.kind === "tab") {
       // Bypass the 5-min recent-scrape guard so a sweep always runs.
       RECENT_AUTO_SCRAPES.delete(postId);

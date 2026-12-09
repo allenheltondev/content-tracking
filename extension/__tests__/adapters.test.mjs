@@ -707,6 +707,53 @@ describe("devto adapter", () => {
 });
 
 describe("hashnode adapter", () => {
+  test("extract reads the dashboard analytics posts list", () => {
+    // Trimmed from hashnode.com/api/publications/{id}/analytics?type=posts.
+    const author = { name: "Allen Helton", username: "allenheltondev" };
+    const body = {
+      success: true,
+      source: "timestream+mongodb",
+      publicationUrl: "https://allenheltondev.hashnode.dev",
+      posts: [
+        {
+          _id: "63a309a00026adbad6d21d4c",
+          title: "Lessons Learned From Writing 50 Blog Posts In A Year",
+          slug: "lessons-learned-from-writing-50-blog-posts-in-a-year",
+          readTime: 7,
+          views: 485,
+          responseCount: 5,
+          totalReactions: 98,
+          author,
+        },
+        {
+          _id: "660d7642d39fb4233bd6b3c4",
+          title: "I didn't know it did that - Postman Postbot",
+          slug: "i-didnt-know-it-did-that-postman-postbot",
+          readTime: 10,
+          views: 0,
+          responseCount: 0,
+          totalReactions: 0,
+          author,
+        },
+      ],
+    };
+    expect(adapters.hashnode.extract(body)).toEqual([
+      {
+        nativeId: "lessons-learned-from-writing-50-blog-posts-in-a-year",
+        metrics: { views: 485, reactions: 98, comments: 5 },
+      },
+      {
+        nativeId: "i-didnt-know-it-did-that-postman-postbot",
+        metrics: { views: 0, reactions: 0, comments: 0 },
+      },
+    ]);
+  });
+
+  test("the dashboard analytics URL matches a Hashnode capture pattern", () => {
+    const url = "https://hashnode.com/api/publications/626beb20b7dcabd258e7436c/analytics?type=posts";
+    expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+  });
+
   test("parsePostId returns the slug from hashnode.dev and custom-domain URLs", () => {
     expect(adapters.hashnode.parsePostId("https://allen.hashnode.dev/my-post")).toBe("my-post");
     expect(adapters.hashnode.parsePostId("https://blog.example.com/my-post/")).toBe("my-post");

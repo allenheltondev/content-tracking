@@ -572,9 +572,10 @@ const devto = {
 //   - the background worker's own query to gql-beta.hashnode.com
 //     (HASHNODE_STATS_QUERY via src/hashnode.js), which Hashnode only answers
 //     for publications on a Pro plan;
-//   - passive capture of the dashboard's own GraphQL traffic (and the
-//     legacy /ajax/user/post-stats list, { posts: [{ slug, views }] }) while
-//     the author has the dashboard open.
+//   - passive capture of the dashboard's own traffic while the author has it
+//     open: the analytics page's /api/publications/{id}/analytics?type=posts
+//     list ({ posts: [{ slug, views, totalReactions, responseCount }] }), its
+//     GraphQL calls, and the legacy /ajax/user/post-stats list.
 // The same post can appear more than once in one payload (a list row and a
 // detail node), so counts are merged per slug rather than first-wins.
 function hashnodeSlug(value) {
@@ -698,5 +699,13 @@ export const CAPTURE_PATTERNS = {
   devto: ["/api/analytics", "/api/articles"],
   // Hashnode's dashboard reads post data from gql.hashnode.com. The legacy
   // dashboard used the private /ajax/user/post-stats list.
-  hashnode: ["/ajax/user/post-stats", "gql.hashnode.com", "gql-beta.hashnode.com"],
+  // The dashboard's analytics page lists per-post counts from
+  // hashnode.com/api/publications/{id}/analytics?type=posts. That route works
+  // without a Pro plan, unlike the GraphQL API.
+  hashnode: [
+    "/ajax/user/post-stats",
+    "gql.hashnode.com",
+    "gql-beta.hashnode.com",
+    "hashnode.com/api/publications/",
+  ],
 };

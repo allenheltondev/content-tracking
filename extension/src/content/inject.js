@@ -34,6 +34,8 @@
     "/ajax/user/post-stats",
     "gql.hashnode.com",
     "gql-beta.hashnode.com",
+    // Dashboard analytics page: per-post views, reactions, and responses.
+    "hashnode.com/api/publications/",
   ];
 
   function shouldCapture(url) {
