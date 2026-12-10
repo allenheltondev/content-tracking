@@ -317,6 +317,7 @@ describe("bluesky adapter", () => {
       {
         nativeId: "3mlszz4pbz22x",
         metrics: { likes: 3, reposts: 0, quotes: 0, bookmarks: 0, replies: 0 },
+        aggregate: true,
       },
     ]);
   });
@@ -368,6 +369,7 @@ describe("bluesky adapter", () => {
       {
         nativeId: "aaa",
         metrics: { likes: 1, reposts: 0, quotes: 0, bookmarks: 1, replies: 1 },
+        aggregate: true,
       },
     ]);
   });
@@ -399,6 +401,64 @@ describe("bluesky adapter", () => {
     expect(adapters.bluesky.extract(body)).toEqual([
       { nativeId: "aaaaaaaaaaaa", metrics: { likes: 10, reposts: 2, replies: 1, quotes: 0 } },
       { nativeId: "bbbbbbbbbbbb", metrics: { likes: 4, reposts: 0, replies: 0, quotes: 0 } },
+    ]);
+  });
+
+  test("extract maps an author-only viewCount to views on a feed post", () => {
+    // postView.viewCount only appears when the signed-in viewer is the
+    // author. A post without it writes no views key.
+    const body = {
+      feed: [
+        {
+          post: {
+            uri: "at://did:plc:abc123/app.bsky.feed.post/aaaaaaaaaaaa",
+            replyCount: 1,
+            repostCount: 2,
+            likeCount: 10,
+            quoteCount: 0,
+            viewCount: 1234,
+          },
+        },
+        {
+          post: {
+            uri: "at://did:plc:other/app.bsky.feed.post/bbbbbbbbbbbb",
+            replyCount: 0,
+            repostCount: 0,
+            likeCount: 4,
+            quoteCount: 0,
+          },
+        },
+      ],
+    };
+    expect(adapters.bluesky.extract(body)).toEqual([
+      {
+        nativeId: "aaaaaaaaaaaa",
+        metrics: { likes: 10, reposts: 2, replies: 1, quotes: 0, views: 1234 },
+      },
+      { nativeId: "bbbbbbbbbbbb", metrics: { likes: 4, reposts: 0, replies: 0, quotes: 0 } },
+    ]);
+  });
+
+  test("extract sums viewCount across a self-thread onto the anchor", () => {
+    const DID = "did:plc:op";
+    const uri = (rkey) => `at://${DID}/app.bsky.feed.post/${rkey}`;
+    const post = (rkey, parent, viewCount, depth) => ({
+      uri: uri(rkey),
+      depth,
+      value: {
+        post: {
+          uri: uri(rkey),
+          author: { did: DID },
+          record: parent ? { reply: { parent: { uri: uri(parent) } } } : {},
+          likeCount: 0,
+          replyCount: parent ? 0 : 1,
+          viewCount,
+        },
+      },
+    });
+    const body = { thread: [post("aaa", null, 500, 0), post("bbb", "aaa", 120, 1)] };
+    expect(adapters.bluesky.extract(body)).toEqual([
+      { nativeId: "aaa", metrics: { likes: 0, views: 620, replies: 0 }, aggregate: true },
     ]);
   });
 
@@ -649,6 +709,53 @@ describe("devto adapter", () => {
 });
 
 describe("hashnode adapter", () => {
+  test("extract reads the dashboard analytics posts list", () => {
+    // Trimmed from hashnode.com/api/publications/{id}/analytics?type=posts.
+    const author = { name: "Allen Helton", username: "allenheltondev" };
+    const body = {
+      success: true,
+      source: "timestream+mongodb",
+      publicationUrl: "https://allenheltondev.hashnode.dev",
+      posts: [
+        {
+          _id: "63a309a00026adbad6d21d4c",
+          title: "Lessons Learned From Writing 50 Blog Posts In A Year",
+          slug: "lessons-learned-from-writing-50-blog-posts-in-a-year",
+          readTime: 7,
+          views: 485,
+          responseCount: 5,
+          totalReactions: 98,
+          author,
+        },
+        {
+          _id: "660d7642d39fb4233bd6b3c4",
+          title: "I didn't know it did that - Postman Postbot",
+          slug: "i-didnt-know-it-did-that-postman-postbot",
+          readTime: 10,
+          views: 0,
+          responseCount: 0,
+          totalReactions: 0,
+          author,
+        },
+      ],
+    };
+    expect(adapters.hashnode.extract(body)).toEqual([
+      {
+        nativeId: "lessons-learned-from-writing-50-blog-posts-in-a-year",
+        metrics: { views: 485, reactions: 98, comments: 5 },
+      },
+      {
+        nativeId: "i-didnt-know-it-did-that-postman-postbot",
+        metrics: { views: 0, reactions: 0, comments: 0 },
+      },
+    ]);
+  });
+
+  test("the dashboard analytics URL matches a Hashnode capture pattern", () => {
+    const url = "https://hashnode.com/api/publications/626beb20b7dcabd258e7436c/analytics?type=posts";
+    expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+  });
+
   test("parsePostId returns the slug from hashnode.dev and custom-domain URLs", () => {
     expect(adapters.hashnode.parsePostId("https://allen.hashnode.dev/my-post")).toBe("my-post");
     expect(adapters.hashnode.parsePostId("https://blog.example.com/my-post/")).toBe("my-post");
@@ -667,7 +774,7 @@ describe("hashnode adapter", () => {
   });
 
   test("extract reads a publication.post response with every count", () => {
-    // Shape of the gql.hashnode.com response to HASHNODE_STATS_QUERY.
+    // Shape of the Hashnode GraphQL response to HASHNODE_STATS_QUERY.
     const body = {
       data: {
         publication: {
@@ -768,8 +875,9 @@ describe("CAPTURE_PATTERNS", () => {
     }
   });
 
-  test("a dashboard request to gql.hashnode.com matches a Hashnode pattern", () => {
-    const url = "https://gql.hashnode.com/";
-    expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+  test("dashboard requests to either Hashnode GraphQL host match a Hashnode pattern", () => {
+    for (const url of ["https://gql.hashnode.com/", "https://gql-beta.hashnode.com/"]) {
+      expect(CAPTURE_PATTERNS.hashnode.some((p) => url.includes(p))).toBe(true);
+    }
   });
 });

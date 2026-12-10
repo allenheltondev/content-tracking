@@ -267,6 +267,11 @@ const instagram = {
 // rkey as its trailing segment (bsky.app/profile/{handle|did}/post/{rkey}),
 // so the rkey is the stable key that ties a tracked post's URL to the `uri`
 // carried on every postView the AppView hands back.
+//
+// postView.viewCount is optional. Logged-out responses omit it and bsky.app
+// only shows it to the post's author, so expect it only when the extension
+// user is signed in as the author. It maps to "views", the reach key the
+// reports read; a capture without it writes no "views" key.
 const BSKY_POST_RE = /\/(?:app\.bsky\.feed\.)?post\/([^/?#]+)/;
 
 // Sum a numeric postView count across posts, returning null when none of
@@ -326,9 +331,12 @@ function extractBlueskyThreadV2(items) {
   num(metrics, "reposts", sumBskyCount(opPosts, "repostCount"));
   num(metrics, "quotes", sumBskyCount(opPosts, "quoteCount"));
   num(metrics, "bookmarks", sumBskyCount(opPosts, "bookmarkCount"));
+  num(metrics, "views", sumBskyCount(opPosts, "viewCount"));
   if (replyTotal !== null) num(metrics, "replies", Math.max(0, replyTotal - continuations));
   if (Object.keys(metrics).length === 0) return [];
-  return [{ nativeId, metrics }];
+  // A rollup over several posts is flagged so the worker keeps it from being
+  // overwritten by a later per-post capture of the anchor alone (a feed row).
+  return opPosts.length > 1 ? [{ nativeId, metrics, aggregate: true }] : [{ nativeId, metrics }];
 }
 
 const bluesky = {
@@ -360,7 +368,8 @@ const bluesky = {
         typeof node.repostCount === "number" ||
         typeof node.replyCount === "number" ||
         typeof node.quoteCount === "number" ||
-        typeof node.bookmarkCount === "number";
+        typeof node.bookmarkCount === "number" ||
+        typeof node.viewCount === "number";
       if (!hasCounts) return;
 
       const nativeId = m[1];
@@ -372,6 +381,7 @@ const bluesky = {
       num(metrics, "replies", node.replyCount);
       num(metrics, "quotes", node.quoteCount);
       num(metrics, "bookmarks", node.bookmarkCount);
+      num(metrics, "views", node.viewCount);
       if (Object.keys(metrics).length === 0) return;
 
       seen.add(nativeId);
@@ -561,12 +571,13 @@ const devto = {
 // on either a hashnode.dev subdomain or the author's custom domain. Two sources
 // feed this adapter, and both carry Hashnode's GraphQL Post nodes ({ slug,
 // views, reactionCount, responseCount, replyCount }):
-//   - the background worker's own query to gql.hashnode.com
+//   - the background worker's own query to gql-beta.hashnode.com
 //     (HASHNODE_STATS_QUERY via src/hashnode.js), which Hashnode only answers
 //     for publications on a Pro plan;
-//   - passive capture of the dashboard's own gql.hashnode.com traffic (and the
-//     legacy /ajax/user/post-stats list, { posts: [{ slug, views }] }) while
-//     the author has the dashboard open.
+//   - passive capture of the dashboard's own traffic while the author has it
+//     open: the analytics page's /api/publications/{id}/analytics?type=posts
+//     list ({ posts: [{ slug, views, totalReactions, responseCount }] }), its
+//     GraphQL calls, and the legacy /ajax/user/post-stats list.
 // The same post can appear more than once in one payload (a list row and a
 // detail node), so counts are merged per slug rather than first-wins.
 function hashnodeSlug(value) {
@@ -619,10 +630,12 @@ const hashnode = {
   },
 };
 
-// The query the background worker sends to gql.hashnode.com for one tracked
+// The query the background worker sends to Hashnode's GraphQL API for one tracked
 // post. `host` is the publication host (a hashnode.dev subdomain or a custom
 // domain) and `slug` the post slug, both taken from the tracked post URL.
-export const HASHNODE_GQL_URL = "https://gql.hashnode.com/";
+// gql.hashnode.com now 301-redirects every request to an announcement page;
+// the API itself answers on gql-beta.hashnode.com.
+export const HASHNODE_GQL_URL = "https://gql-beta.hashnode.com/";
 export const HASHNODE_STATS_QUERY =
   "query BookedPostStats($host: String!, $slug: String!) { publication(host: $host) { id post(slug: $slug) { id slug views reactionCount responseCount replyCount } } }";
 
@@ -688,5 +701,13 @@ export const CAPTURE_PATTERNS = {
   devto: ["/api/analytics", "/api/articles"],
   // Hashnode's dashboard reads post data from gql.hashnode.com. The legacy
   // dashboard used the private /ajax/user/post-stats list.
-  hashnode: ["/ajax/user/post-stats", "gql.hashnode.com"],
+  // The dashboard's analytics page lists per-post counts from
+  // hashnode.com/api/publications/{id}/analytics?type=posts. That route works
+  // without a Pro plan, unlike the GraphQL API.
+  hashnode: [
+    "/ajax/user/post-stats",
+    "gql.hashnode.com",
+    "gql-beta.hashnode.com",
+    "hashnode.com/api/publications/",
+  ],
 };

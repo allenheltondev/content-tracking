@@ -22,14 +22,18 @@ behind a separate analytics/stats page, so for those the worker opens that
 page in a background tab, syncs, and closes it — your current tab is left
 alone. This is also what the dashboard's **Refresh Stats** button drives.
 
-Hashnode has no stats page to open, so it syncs two other ways. **Sync now**,
-**Refresh Stats**, and sweeps ask Hashnode's GraphQL API (`gql.hashnode.com`)
-for each tracked post by its blog host and slug, with no tab. Custom domains
-work because the query uses the host from the post URL. Hashnode answers these
-queries only for publications on a Pro plan. For any other publication the
-query fails with `FORBIDDEN` and is logged in the service worker console. Those
-posts still sync passively: open your Hashnode dashboard while logged in, and
-the extension reads the post counts from the dashboard's own GraphQL traffic.
+Hashnode syncs two ways. **Sync now**, **Refresh Stats**, and sweeps first ask
+Hashnode's GraphQL API (`gql-beta.hashnode.com`) for each tracked post by its
+blog host and slug, with no tab. Custom domains work because the query uses the
+host from the post URL. Hashnode answers these queries only for publications on
+a Pro plan. For any other publication the query fails with `FORBIDDEN`.
+
+Without Pro, the extension reads your dashboard analytics page instead
+(`hashnode.com/dashboards/{id}/analytics`). Open it once while logged in to
+Hashnode. The extension syncs the post counts it lists and remembers the
+dashboard for your blog. After that, a sync that gets `FORBIDDEN` opens the
+dashboard in a background tab, syncs, and closes it. Until you open the
+dashboard once, those syncs fail with a hint in the service worker console.
 Hashnode stats are views, reactions, comments, and replies.
 
 ### Sync now
@@ -51,7 +55,8 @@ happens every 15 minutes while Chrome is open. For each requested campaign it
 sweeps the posts through the same queue and "Booked" tab group as **Sync now**.
 It skips posts already synced after the request time. A post that already has a
 scrape tab open or queued joins the sweep, and the sweep waits for it. Hashnode
-posts sync through the direct API query and the sweep waits for that too.
+posts sync through the direct API query, or the dashboard tab when the API
+refuses, and the sweep waits for that too.
 
 Every post leaves the sweep with an outcome. It succeeded if its stats reached
 the API. A timeout after 60 seconds, a tab that failed to open, a failed write,

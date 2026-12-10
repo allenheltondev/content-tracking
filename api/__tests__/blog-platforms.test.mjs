@@ -116,7 +116,7 @@ describe("blog-platforms/hashnode", () => {
     });
 
     const [url, init] = globalThis.fetch.mock.calls[0];
-    expect(url).toBe("https://gql.hashnode.com");
+    expect(url).toBe("https://gql-beta.hashnode.com");
     expect(init.headers.Authorization).toBe("hn");
     const input = sentBody().variables.input;
     expect(input).toMatchObject({

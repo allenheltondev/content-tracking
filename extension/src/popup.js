@@ -332,13 +332,20 @@ function renderPaired(status) {
     }
 
     const opened = res?.triggered ?? 0;
+    const direct = res?.direct ?? 0;
+    const plural = (n) => `${n} post${n === 1 ? "" : "s"}`;
     syncNote.className = "sync-note muted";
     if (!res?.total) {
       syncNote.textContent = "No monitored posts to sync yet.";
-    } else if (opened === 0) {
+    } else if (opened === 0 && direct === 0) {
       syncNote.textContent = "A sync is already in progress.";
     } else {
-      syncNote.textContent = `Opened ${opened} post${opened === 1 ? "" : "s"} in the "Booked" tab group. Each tab closes as its stats sync.`;
+      const parts = [];
+      if (opened > 0) {
+        parts.push(`Opened ${plural(opened)} in the "Booked" tab group. Each tab closes as its stats sync.`);
+      }
+      if (direct > 0) parts.push(`Syncing ${plural(direct)} from Hashnode directly.`);
+      syncNote.textContent = parts.join(" ");
     }
     syncNote.hidden = false;
     // Let the background sweep run in its own tabs; re-enable the button after a

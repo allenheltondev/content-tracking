@@ -3,7 +3,7 @@ import { UpstreamError } from "../errors.mjs";
 
 // Hashnode publish adapter (GraphQL).
 //
-//   POST https://gql.hashnode.com
+//   POST https://gql-beta.hashnode.com
 //   auth: Authorization: <token>
 //   body: publishPost mutation with variables.input
 //
@@ -11,7 +11,9 @@ import { UpstreamError } from "../errors.mjs";
 // parse-blog produces tag strings; Hashnode wants { slug, name } objects,
 // so we map here.
 
-const GQL_URL = "https://gql.hashnode.com";
+// gql.hashnode.com now 301-redirects every request to an announcement page;
+// the API answers on gql-beta.hashnode.com.
+const GQL_URL = "https://gql-beta.hashnode.com";
 const PUBLISH_MUTATION =
   "mutation PublishPost($input: PublishPostInput!) { publishPost(input: $input) { post { id slug url } } }";
 
