@@ -25,10 +25,20 @@ if (!USER_POOL_ID || !USER_POOL_CLIENT_ID) {
 
 // Module-scope so JWKS stays cached across invocations in the same
 // execution environment. The verifier holds the JWKS internally.
+//
+// TRUSTED_CLIENT_IDS (comma-separated, optional) lists the app clients of
+// sibling Ready, Set, Cloud apps on the same user pool. A user signed in to
+// one of them can call this API as themselves: the tenant is still the
+// token's `sub`, so they reach their own data and nothing else.
+const TRUSTED_CLIENT_IDS = (process.env.TRUSTED_CLIENT_IDS ?? "")
+  .split(",")
+  .map((id) => id.trim())
+  .filter(Boolean);
+
 const cognitoVerifier = CognitoJwtVerifier.create({
   userPoolId: USER_POOL_ID,
   tokenUse: "id",
-  clientId: USER_POOL_CLIENT_ID,
+  clientId: [USER_POOL_CLIENT_ID, ...TRUSTED_CLIENT_IDS],
 });
 
 export async function handler(event) {

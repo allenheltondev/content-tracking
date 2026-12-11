@@ -4,10 +4,12 @@ import { jest } from "@jest/globals";
 // set before the dynamic import below.
 process.env.USER_POOL_ID = "us-east-1_Test";
 process.env.USER_POOL_CLIENT_ID = "test-client";
+process.env.TRUSTED_CLIENT_IDS = "sibling-a, sibling-b,";
 
 const verifyMock = jest.fn();
+const createMock = jest.fn(() => ({ verify: verifyMock }));
 jest.unstable_mockModule("aws-jwt-verify", () => ({
-  CognitoJwtVerifier: { create: () => ({ verify: verifyMock }) },
+  CognitoJwtVerifier: { create: createMock },
 }));
 jest.unstable_mockModule("../domain/extension-pairing.mjs", () => ({
   touchPairing: jest.fn(),
@@ -34,7 +36,20 @@ function hmacToken() {
   return `${header}.cGF5bG9hZA.c2ln`;
 }
 
+// Captured before clearAllMocks wipes the import-time call.
+const verifierConfig = createMock.mock.calls[0][0];
+
 beforeEach(() => jest.clearAllMocks());
+
+describe("authorizer Cognito audiences", () => {
+  test("accepts Booked's own client plus the trusted sibling clients", () => {
+    expect(verifierConfig).toEqual({
+      userPoolId: "us-east-1_Test",
+      tokenUse: "id",
+      clientId: ["test-client", "sibling-a", "sibling-b"],
+    });
+  });
+});
 
 describe("authorizer HMAC path", () => {
   test("stamps authSource from the pairing's source (apikey)", async () => {

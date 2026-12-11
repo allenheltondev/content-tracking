@@ -152,6 +152,13 @@ deploy time; these are not secrets):
   (`UserPoolClient`) on this shared pool and the deploy build reads its id
   from the `UserPoolClientId` stack output.
 
+- `TRUSTED_CLIENT_IDS` (optional) - comma-separated Cognito app client ids
+  of sibling apps on the shared pool, such as Audio Enhancer's
+  `UserPoolClientId` stack output. Passed to SAM as `TrustedClientIds`. The
+  API authorizer then accepts id tokens issued to those clients too, so a
+  user signed in to a sibling app can read and write their own Booked data
+  through it. Leave unset to accept only Booked's own client.
+
 The Cognito user pool ARN itself is always read from
 `/readysetcloud/auth/user-pool-arn`.
 

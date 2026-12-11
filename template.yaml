@@ -26,6 +26,16 @@ Parameters:
       pool id is derivable from CognitoUserPoolArn but CFN can't split
       an SSM-resolved value at deploy time, so it's passed in directly
       by the deploy workflows.
+  TrustedClientIds:
+    Type: String
+    Default: ""
+    Description: |
+      Optional comma-separated Cognito app client ids of sibling Ready, Set,
+      Cloud apps on the same user pool (e.g. Audio Enhancer). The API
+      authorizer accepts id tokens issued to these clients as well as
+      Booked's own, so a user signed in to a sibling app can reach their
+      own Booked data through that app. Leave empty to accept only Booked's
+      client.
   ExtensionTokenSigningKey:
     Type: String
     NoEcho: true
@@ -839,6 +849,7 @@ Resources:
           # CognitoUserPoolArn.
           USER_POOL_ID: !Ref UserPoolId
           USER_POOL_CLIENT_ID: !Ref UserPoolClient
+          TRUSTED_CLIENT_IDS: !Ref TrustedClientIds
       Policies:
         - AWSLambdaBasicExecutionRole
         - Version: 2012-10-17
