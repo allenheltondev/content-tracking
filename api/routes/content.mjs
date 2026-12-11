@@ -18,7 +18,7 @@ import { crosspostContent } from "../services/content-crosspost.mjs";
 import { CROSSPOST_PLATFORM_KEYS } from "../services/crosspost-readiness.mjs";
 import { validateCrosspostRequest } from "../validation/blog.mjs";
 import { requireCampaignId } from "../validation/common.mjs";
-import { requirePublisherTenantId, requireTenantId } from "../services/identity.mjs";
+import { requireContentReaderTenantId, requirePublisherTenantId, requireTenantId } from "../services/identity.mjs";
 import { withIdempotency } from "../services/idempotency.mjs";
 import { decodeCursor, encodeCursor, parseLimit } from "../services/pagination.mjs";
 import { emptyResponse, jsonResponse, parseBody } from "../services/http-handler.mjs";
@@ -99,7 +99,7 @@ export function registerContentRoutes(app) {
   // so this is a straight paginated Query on the tenant's content, newest-first,
   // with optional type/source/status filters.
   app.get("/content", async ({ event }) => {
-    const tenantId = requireTenantId(event);
+    const tenantId = requireContentReaderTenantId(event);
     const qs = event.queryStringParameters ?? {};
     const limit = parseLimit(qs.limit);
     const exclusiveStartKey = decodeCursor(qs.startKey);
@@ -132,7 +132,7 @@ export function registerContentRoutes(app) {
   });
 
   app.get("/content/:contentId", async ({ event, params }) => {
-    const tenantId = requireTenantId(event);
+    const tenantId = requireContentReaderTenantId(event);
     const content = await getContent(tenantId, params.contentId);
     return jsonResponse(200, await contentView(tenantId, content));
   });

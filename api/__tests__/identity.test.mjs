@@ -1,5 +1,6 @@
 import {
   requireAgentTenantId,
+  requireContentReaderTenantId,
   requirePublisherTenantId,
   requireTenantId,
   resolveAccess,
@@ -27,6 +28,28 @@ describe("services/identity requireTenantId", () => {
 
   test("rejects a missing authorizer context", () => {
     expect(() => requireTenantId({})).toThrow(/dashboard sign-in/);
+  });
+});
+
+describe("services/identity sibling app callers", () => {
+  const sibling = authEvent("sibling", "sub-abc");
+
+  test("may read the content catalog", () => {
+    expect(requireContentReaderTenantId(sibling)).toBe("sub-abc");
+    expect(requireContentReaderTenantId(cognitoEvent("sub-abc"))).toBe("sub-abc");
+  });
+
+  test("are refused by every other gate", () => {
+    expect(() => requireTenantId(sibling)).toThrow(/dashboard sign-in/);
+    expect(() => requirePublisherTenantId(sibling)).toThrow(/dashboard sign-in or an API key/);
+    expect(() => requireAgentTenantId(sibling)).toThrow(/API key/);
+    expect(resolveAccess(sibling)).toBe("read");
+  });
+
+  test("content reads still refuse API keys and the extension", () => {
+    expect(() => requireContentReaderTenantId(authEvent("apikey", "sub-abc"))).toThrow(/dashboard sign-in/);
+    expect(() => requireContentReaderTenantId(authEvent("extension", "sub-abc"))).toThrow(/dashboard sign-in/);
+    expect(() => requireContentReaderTenantId(authEvent("sibling"))).toThrow(/caller identity/);
   });
 });
 

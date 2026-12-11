@@ -26,6 +26,18 @@ Parameters:
       pool id is derivable from CognitoUserPoolArn but CFN can't split
       an SSM-resolved value at deploy time, so it's passed in directly
       by the deploy workflows.
+  TrustedClientIds:
+    Type: String
+    Default: none
+    Description: |
+      Comma-separated Cognito app client ids of sibling Ready, Set, Cloud
+      apps on the same user pool (e.g. Audio Enhancer), or "none". A user
+      signed in to one of them can read their own content catalog
+      (GET /content, GET /content/{id}) through that app and nothing else.
+      The deploy workflows always pass this explicitly ("none" when the
+      TRUSTED_CLIENT_IDS variable is unset), because SAM reuses the previous
+      value of a parameter that is left out, which would keep a removed
+      client trusted.
   ExtensionTokenSigningKey:
     Type: String
     NoEcho: true
@@ -839,6 +851,7 @@ Resources:
           # CognitoUserPoolArn.
           USER_POOL_ID: !Ref UserPoolId
           USER_POOL_CLIENT_ID: !Ref UserPoolClient
+          TRUSTED_CLIENT_IDS: !Ref TrustedClientIds
       Policies:
         - AWSLambdaBasicExecutionRole
         - Version: 2012-10-17

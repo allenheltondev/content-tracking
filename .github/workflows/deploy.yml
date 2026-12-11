@@ -96,6 +96,11 @@ jobs:
           # the whole PEM together as a single parameter value.
           VR_PUBKEY: ${{ secrets.VENDOR_REPORTS_SIGNING_PUBLIC_KEY }}
           VR_PRIVKEY: ${{ secrets.VENDOR_REPORTS_SIGNING_PRIVATE_KEY }}
+          # Optional: app client ids of sibling apps (e.g. Audio Enhancer) that
+          # may read the signed-in user's content. Always passed, as "none"
+          # when unset: SAM reuses the previous value of an omitted parameter,
+          # so leaving it out would keep a removed client trusted.
+          TRUSTED_CLIENT_IDS: ${{ vars.TRUSTED_CLIENT_IDS }}
         run: |
           sam deploy \
             --config-env ci \
@@ -105,6 +110,7 @@ jobs:
               "Environment=${{ env.ENVIRONMENT }}" \
               "NewsletterMintApiKey=${{ secrets.NEWSLETTER_MINT_API_KEY }}" \
               "UserPoolId=${{ vars.USER_POOL_ID }}" \
+              "TrustedClientIds=${TRUSTED_CLIENT_IDS:-none}" \
               "ExtensionTokenSigningKey=${{ secrets.EXTENSION_TOKEN_SIGNING_KEY }}" \
               "VendorReportsSigningPublicKey='${VR_PUBKEY}'" \
               "VendorReportsSigningPrivateKey='${VR_PRIVKEY}'"

@@ -20,6 +20,23 @@ export function requireTenantId(event) {
   return auth.sub;
 }
 
+// Resolves the calling tenant for the content catalog reads (GET /content,
+// GET /content/{id}), which a dashboard sign-in OR a trusted sibling app
+// (authSource="sibling": the same user signed in to another Ready, Set, Cloud
+// app, e.g. Audio Enhancer matching a narration to its post) may call. A
+// sibling gets these reads only; every other route keeps its own gate, and
+// the authorizer's policy denies sibling tokens anything else.
+export function requireContentReaderTenantId(event) {
+  const auth = event?.requestContext?.authorizer ?? {};
+  if (auth.authSource !== "cognito" && auth.authSource !== "sibling") {
+    throw new UnauthorizedError("This endpoint requires dashboard sign-in.");
+  }
+  if (!auth.sub) {
+    throw new UnauthorizedError("Missing caller identity.");
+  }
+  return auth.sub;
+}
+
 // Resolves the calling tenant from EITHER auth path — the dashboard (Cognito)
 // or the Chrome extension (HMAC pairing token). Both carry the same Cognito
 // `sub`, so this is the identity to scope shared data (campaigns/vendors) by on

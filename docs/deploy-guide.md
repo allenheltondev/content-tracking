@@ -152,6 +152,15 @@ deploy time; these are not secrets):
   (`UserPoolClient`) on this shared pool and the deploy build reads its id
   from the `UserPoolClientId` stack output.
 
+- `TRUSTED_CLIENT_IDS` (optional) - comma-separated Cognito app client ids
+  of sibling apps on the shared pool, such as Audio Enhancer's
+  `UserPoolClientId` stack output. Passed to SAM as `TrustedClientIds`. A
+  user signed in to one of those apps can then read their own content
+  catalog through it (`GET /content`, `GET /content/{id}`); the authorizer
+  denies those tokens every other route, so they cannot mint API keys.
+  Deleting the variable and redeploying revokes the access: the workflows
+  pass `none` when it is unset.
+
 The Cognito user pool ARN itself is always read from
 `/readysetcloud/auth/user-pool-arn`.
 
