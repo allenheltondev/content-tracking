@@ -26,14 +26,16 @@ if (!USER_POOL_ID || !USER_POOL_CLIENT_ID) {
 // Module-scope so JWKS stays cached across invocations in the same
 // execution environment. The verifier holds the JWKS internally.
 //
-// TRUSTED_CLIENT_IDS (comma-separated, optional) lists the app clients of
-// sibling Ready, Set, Cloud apps on the same user pool. A user signed in to
-// one of them can call this API as themselves: the tenant is still the
-// token's `sub`, so they reach their own data and nothing else.
+// TRUSTED_CLIENT_IDS (comma-separated; "none" or empty disables it) lists the
+// app clients of sibling Ready, Set, Cloud apps on the same user pool. A user
+// signed in to one of them may read their own content catalog through that
+// app, and nothing else: the token is stamped authSource="sibling" (never
+// "cognito") and the returned policy allows only the content read routes, so
+// a sibling app cannot mint API keys or reach any other part of the API.
 const TRUSTED_CLIENT_IDS = (process.env.TRUSTED_CLIENT_IDS ?? "")
   .split(",")
   .map((id) => id.trim())
-  .filter(Boolean);
+  .filter((id) => id && id !== "none" && id !== USER_POOL_CLIENT_ID);
 
 const cognitoVerifier = CognitoJwtVerifier.create({
   userPoolId: USER_POOL_ID,
@@ -71,10 +73,20 @@ export async function handler(event) {
 
 async function authorizeCognitoToken(token, methodArn) {
   const payload = await cognitoVerifier.verify(token);
+  // Only a token issued to Booked's own client is a dashboard sign-in. Any
+  // other audience the verifier accepted is a trusted sibling app.
+  if (payload.aud === USER_POOL_CLIENT_ID) {
+    return allow({
+      principalId: payload.sub,
+      methodArn,
+      context: { sub: payload.sub, authSource: "cognito" },
+    });
+  }
   return allow({
     principalId: payload.sub,
     methodArn,
-    context: { sub: payload.sub, authSource: "cognito" },
+    resources: siblingResources(methodArn),
+    context: { sub: payload.sub, authSource: "sibling", clientId: String(payload.aud) },
   });
 }
 
@@ -122,7 +134,7 @@ function looksLikeJwt(token, expectedAlg) {
   }
 }
 
-function allow({ principalId, methodArn, context }) {
+function allow({ principalId, methodArn, context, resources }) {
   return {
     principalId,
     // Wildcard so the cached authorizer response works across every
@@ -135,12 +147,23 @@ function allow({ principalId, methodArn, context }) {
         {
           Action: "execute-api:Invoke",
           Effect: "Allow",
-          Resource: methodArnWildcard(methodArn),
+          Resource: resources ?? methodArnWildcard(methodArn),
         },
       ],
     },
     context,
   };
+}
+
+// The only routes a sibling app may call: the content catalog reads
+// (GET /content and GET /content/...). Everything else is denied by API
+// Gateway before a handler runs. Without a parseable methodArn nothing is
+// allowed.
+function siblingResources(methodArn) {
+  const base = methodArnWildcard(methodArn);
+  if (!base.endsWith("/*/*/*")) return [];
+  const prefix = base.slice(0, -"/*/*".length);
+  return [`${prefix}/GET/content`, `${prefix}/GET/content/*`];
 }
 
 // methodArn looks like arn:aws:execute-api:us-east-1:123:abc/v1/GET/foo

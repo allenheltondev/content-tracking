@@ -87,6 +87,12 @@ describe("POST /api-keys", () => {
     await expect(routes["POST /api-keys"](ctx({ authSource: "apikey" }))).rejects.toThrow(/dashboard sign-in/);
     expect(mintPairing).not.toHaveBeenCalled();
   });
+
+  test("refuses a sibling app's sign-in, so it cannot mint a durable Booked credential", async () => {
+    await expect(routes["POST /api-keys"](ctx({ authSource: "sibling", body: { label: "x", access: "write" } })))
+      .rejects.toThrow(/dashboard sign-in/);
+    expect(mintPairing).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /api-keys", () => {

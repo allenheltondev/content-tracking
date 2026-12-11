@@ -28,14 +28,16 @@ Parameters:
       by the deploy workflows.
   TrustedClientIds:
     Type: String
-    Default: ""
+    Default: none
     Description: |
-      Optional comma-separated Cognito app client ids of sibling Ready, Set,
-      Cloud apps on the same user pool (e.g. Audio Enhancer). The API
-      authorizer accepts id tokens issued to these clients as well as
-      Booked's own, so a user signed in to a sibling app can reach their
-      own Booked data through that app. Leave empty to accept only Booked's
-      client.
+      Comma-separated Cognito app client ids of sibling Ready, Set, Cloud
+      apps on the same user pool (e.g. Audio Enhancer), or "none". A user
+      signed in to one of them can read their own content catalog
+      (GET /content, GET /content/{id}) through that app and nothing else.
+      The deploy workflows always pass this explicitly ("none" when the
+      TRUSTED_CLIENT_IDS variable is unset), because SAM reuses the previous
+      value of a parameter that is left out, which would keep a removed
+      client trusted.
   ExtensionTokenSigningKey:
     Type: String
     NoEcho: true

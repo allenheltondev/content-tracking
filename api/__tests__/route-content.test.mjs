@@ -132,6 +132,27 @@ describe("GET /content/:contentId", () => {
   });
 });
 
+describe("sibling app access to the content catalog", () => {
+  test("may list content and read one item", async () => {
+    listContentByTenant.mockResolvedValue({ items: [], lastEvaluatedKey: undefined });
+    getContent.mockResolvedValue({ contentId: "C1", type: "blog", title: "Hi", slug: "hi", contentMarkdown: "b", createdAt: "t", updatedAt: "t" });
+
+    const list = await routes["GET /content"](ctx({ authSource: "sibling" }));
+    const one = await routes["GET /content/:contentId"](ctx({ params: { contentId: "C1" }, authSource: "sibling" }));
+
+    expect(list.statusCode).toBe(200);
+    expect(JSON.parse(one.body).content_markdown).toBe("b");
+    expect(getContent).toHaveBeenCalledWith(SUB, "C1");
+  });
+
+  test("may not write content or look it up by slug", async () => {
+    await expect(routes["PATCH /content/:contentId"](ctx({ params: { contentId: "C1" }, body: { title: "x" }, authSource: "sibling" })))
+      .rejects.toThrow(/dashboard sign-in or an API key/);
+    await expect(routes["GET /content/by-slug/:slug"](ctx({ params: { slug: "hi" }, authSource: "sibling" })))
+      .rejects.toThrow(/dashboard sign-in or an API key/);
+  });
+});
+
 describe("PATCH /content/:contentId", () => {
   test("updates the validated fields scoped to the tenant", async () => {
     updateContent.mockResolvedValue({ contentId: "C1", type: "blog", title: "New", slug: "hi", createdAt: "t", updatedAt: "t2" });
