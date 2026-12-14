@@ -44,36 +44,31 @@ import {
   VendorEditor,
 } from './campaign-detail/editors';
 import { ExecutiveSummary } from './campaign-detail/ExecutiveSummary';
+import { campaignNextStep, type CampaignTab } from '../lib/campaignNextStep';
 import { truncate } from '../lib/format';
 
-type CampaignTab = 'overview' | 'brief' | 'draft' | 'promotion' | 'analytics' | 'reports';
-
-const CAMPAIGN_TABS: readonly CampaignTab[] = [
-  'overview',
-  'brief',
-  'draft',
-  'promotion',
-  'analytics',
-  'reports',
-];
+const CAMPAIGN_TABS: readonly CampaignTab[] = ['overview', 'brief', 'draft', 'posts', 'results'];
 
 const TAB_LABELS: Record<CampaignTab, string> = {
   overview: 'Overview',
   brief: 'Brief',
   draft: 'Draft',
-  promotion: 'Promotion',
-  analytics: 'Analytics',
-  reports: 'Reports',
+  posts: 'Posts',
+  results: 'Results',
 };
 
-// Renders the campaign workspace (header editors + Overview/Brief/Draft/
-// Promotion/Analytics/Reports tabs). Normally a route keyed off the URL's
-// :campaignId, but it also accepts an explicit `campaignId` prop so the
-// content detail page can embed the same workspace inline for the sponsorship
-// that hangs off a piece of content — no duplicated orchestration.
-export default function CampaignDetail({ campaignId: campaignIdProp }: { campaignId?: string } = {}): ReactElement {
-  const routeParams = useParams<{ campaignId: string }>();
-  const campaignId = campaignIdProp ?? routeParams.campaignId;
+// Older links used the previous section names.
+const TAB_ALIASES: Record<string, CampaignTab> = {
+  promotion: 'posts',
+  analytics: 'results',
+  reports: 'results',
+};
+
+// The campaign workspace. The sections follow the order of the work: the
+// deal (Overview), the Brief, the Draft, the Posts that went live, and the
+// Results with the sponsor report.
+export default function CampaignDetail(): ReactElement {
+  const { campaignId } = useParams<{ campaignId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const apiFetch = useApiFetch();
   const queryClient = useQueryClient();
@@ -82,10 +77,10 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
   // and survives reloads / back-forward. Unknown or missing values fall back
   // to overview. Switching tabs rewrites the param in place (replace, so tab
   // clicks don't pile up history entries).
-  const tabParam = searchParams.get('tab');
+  const tabParam = searchParams.get('tab') ?? '';
   const activeTab: CampaignTab = CAMPAIGN_TABS.includes(tabParam as CampaignTab)
     ? (tabParam as CampaignTab)
-    : 'overview';
+    : (TAB_ALIASES[tabParam] ?? 'overview');
   const selectTab = useCallback(
     (tab: CampaignTab): void => {
       setSearchParams(
@@ -289,8 +284,14 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
     }
   };
 
+  const nextStep = campaignNextStep(bundle);
+  const nextAction = nextStep.action && nextStep.action.tab !== activeTab ? nextStep.action : null;
+
   return (
     <section className="space-y-6">
+      <div>
+        <Link to="/campaigns" className="btn-link text-sm">← All campaigns</Link>
+      </div>
       <header className="flex items-start justify-between gap-4">
         <div className="space-y-2 flex-1 min-w-0">
           <div>
@@ -307,8 +308,7 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
               onCampaignChange={onCampaignChange}
             />
           </div>
-          {/* Embedded on the content page, the sponsorship card owns the link. */}
-          {!campaignIdProp && <CampaignContentLink campaign={campaign} onCampaignChange={onCampaignChange} />}
+          <CampaignContentLink campaign={campaign} onCampaignChange={onCampaignChange} />
         </div>
         <div className="flex items-center gap-3">
           <StatusChipEditor
@@ -319,7 +319,17 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
         </div>
       </header>
 
-      {/* On phones the six tabs don't fit, so collapse them into a single
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm text-foreground">
+        <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Next</span>
+        <span>{nextStep.text}</span>
+        {nextAction && (
+          <button type="button" className="btn-link" onClick={() => selectTab(nextAction.tab)}>
+            {nextAction.label} →
+          </button>
+        )}
+      </p>
+
+      {/* On phones the tabs don't fit, so collapse them into a single
           native dropdown that shows every section at once. The tab row
           returns at md and up. */}
       <div className="md:hidden">
@@ -373,13 +383,6 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
                 onCampaignChange={onCampaignChange}
               />
             </FieldGroup>
-            <FieldGroup label="Deliverable" className="md:col-span-2">
-              <DeliverableField
-                apiFetch={apiFetch}
-                campaign={campaign}
-                onCampaignChange={onCampaignChange}
-              />
-            </FieldGroup>
             <FieldGroup
               label="Link tracking ID"
               hint="Tags every short link minted for this campaign so analytics can roll up by campaign. Links minted before this is set won't be retroactively tagged."
@@ -395,7 +398,7 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
         </div>
       )}
 
-      {activeTab === 'promotion' && (
+      {activeTab === 'posts' && (
         <>
           <section className="space-y-3">
             <h2 className="text-lg font-semibold text-foreground">Deliverable</h2>
@@ -509,9 +512,9 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
           <section className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1">
-                <h2 className="text-lg font-semibold text-foreground">Content posts</h2>
+                <h2 className="text-lg font-semibold text-foreground">Cross-posts</h2>
                 <p className="text-sm text-muted-foreground">
-                  Cross-posts on Medium and dev.to. The Booked browser extension captures
+                  Copies on Medium and dev.to. The Booked browser extension captures
                   engagement as you browse to each post or its stats page.
                 </p>
               </div>
@@ -524,7 +527,7 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
                     type="button"
                     className="btn btn-secondary py-1 px-2 text-sm"
                     onClick={() => setShowContentForm(true)}
-                    aria-label="Track a new content post"
+                    aria-label="Track a new cross-post"
                   >
                     + Add post
                   </button>
@@ -534,7 +537,7 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
             {contentError && <p className="form-error">{contentError}</p>}
             {contentPosts.length === 0 ? (
               <p className="text-muted-foreground">
-                No content posts tracked yet. Click + Add post to start tracking one.
+                No cross-posts tracked yet. Click + Add post to start tracking one.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -614,11 +617,13 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
         />
       )}
 
-      {activeTab === 'analytics' && (
+      {activeTab === 'results' && (
         <>
+          {campaignId && <CampaignReportsTab apiFetch={apiFetch} campaignId={campaignId} />}
+
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-semibold text-foreground">Analytics</h2>
+              <h2 className="text-lg font-semibold text-foreground">Link clicks</h2>
               <div className="flex items-center gap-3">
                 {analyticsFetchedAt && (
                   <span className="text-xs text-muted-foreground">
@@ -713,10 +718,6 @@ export default function CampaignDetail({ campaignId: campaignIdProp }: { campaig
             );
           }}
         />
-      )}
-
-      {activeTab === 'reports' && campaignId && (
-        <CampaignReportsTab apiFetch={apiFetch} campaignId={campaignId} />
       )}
 
       <InstallExtensionModal

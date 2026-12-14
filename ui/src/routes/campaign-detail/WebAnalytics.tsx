@@ -11,7 +11,7 @@ import ClicksChart from '../../components/ClicksChart';
 import Tile from '../../components/Tile';
 import { fmtPercentWhole } from '../../lib/format';
 
-// Web analytics for the Analytics tab: the YouTube / GA4 / Core Web
+// Web analytics for the Results tab: the YouTube / GA4 / Core Web
 // Vitals blocks behind GET /campaigns/:id/web-analytics.
 
 export function WebAnalyticsSection({

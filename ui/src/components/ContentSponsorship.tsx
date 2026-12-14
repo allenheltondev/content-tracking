@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 import { getCampaign } from '../api/campaigns';
 import type { Campaign, Content } from '../api/types';
+import { campaignNextStep } from '../lib/campaignNextStep';
 import { formatDateRange } from '../lib/format';
 import LinkCampaignModal from './LinkCampaignModal';
 import UnlinkCampaignModal from './UnlinkCampaignModal';
@@ -64,7 +65,7 @@ function LinkedCampaign({
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
 
-  // Same key and fetcher as the campaign workspace below, so this is one request.
+  // Same key and fetcher as the campaign page, so opening it reuses this request.
   const { data, error: loadError } = useQuery({
     queryKey: ['campaign', campaignId],
     queryFn: () => getCampaign(apiFetch, campaignId),
@@ -74,9 +75,12 @@ function LinkedCampaign({
   return (
     <div className="card card-body flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1">
-        <h2 className="text-xs font-medium text-muted-foreground">Sponsored by campaign</h2>
-        {campaign ? (
-          <CampaignSummary campaign={campaign} />
+        <h2 className="text-xs font-medium text-muted-foreground">Part of campaign</h2>
+        {campaign && data ? (
+          <>
+            <CampaignSummary campaign={campaign} />
+            <p className="mt-1 text-sm text-foreground">{campaignNextStep(data).text}</p>
+          </>
         ) : loadError ? (
           <p className="form-error mt-1">Could not load the campaign: {(loadError as Error).message}</p>
         ) : (

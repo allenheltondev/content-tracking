@@ -38,7 +38,6 @@ import type {
 import Markdown from '../components/MarkdownLazy';
 import ContentReview from '../components/review/ContentReview';
 import { parseList } from '../lib/text';
-import CampaignDetail from './CampaignDetail';
 import { formatTimestamp } from '../lib/format';
 
 const CONTENT_STATUSES: ContentStatus[] = ['draft', 'scheduled', 'published', 'archived'];
@@ -82,8 +81,7 @@ export default function ContentDetail(): ReactElement {
 
   return (
     <section className="space-y-8">
-      {/* The content itself reads best in a narrow column; the embedded
-          sponsorship workspace below gets full width for its tables/charts. */}
+      {/* The content itself reads best in a narrow column. */}
       <div className="max-w-3xl space-y-6">
         <div>
           <Link to="/content" className="btn-link text-sm">← All content</Link>
@@ -172,13 +170,6 @@ export default function ContentDetail(): ReactElement {
           </>
         )}
       </div>
-
-      {/* The full campaign workspace hangs off a sponsored piece right here. */}
-      {content.campaign_id && (
-        <div className="border-t border-border pt-6">
-          <CampaignDetail campaignId={content.campaign_id} />
-        </div>
-      )}
     </section>
   );
 }

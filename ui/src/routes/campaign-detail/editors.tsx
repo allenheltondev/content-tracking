@@ -1,3 +1,4 @@
+import { useSponsorName } from '../../lib/useSponsorName';
 import type { ReactElement } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -148,6 +149,7 @@ export function NameEditor({ apiFetch, campaign, onCampaignChange }: FieldEditor
 // freshly created vendor on save. Campaigns predating a vendor record may
 // still carry a free-text `sponsor` — we show it until a vendor is linked.
 export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEditorProps): ReactElement {
+  const sponsorName = useSponsorName();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -202,7 +204,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
               to={`/vendors/${campaign.vendor_id}`}
               className="text-primary-600 hover:underline"
             >
-              {campaign.sponsor ?? campaign.vendor_id}
+              {sponsorName(campaign) ?? campaign.vendor_id}
             </Link>
           ) : campaign.sponsor ? (
             <span className="text-muted-foreground">{campaign.sponsor}</span>
