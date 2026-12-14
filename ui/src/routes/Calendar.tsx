@@ -3,12 +3,15 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
+import { listAllCampaigns } from '../api/campaigns';
 import { listAllContent } from '../api/content';
-import type { ContentStatus, ContentSummary } from '../api/types';
+import type { Campaign, ContentStatus, ContentSummary } from '../api/types';
+import PageHeader from '../components/PageHeader';
+import { CONTENT_STATUS_LABEL } from '../lib/content';
 
-// Content calendar: every piece placed on its publish date (falling back to the
-// creation date), colored by status. The date a piece is anchored to is the
-// heart of a creator's schedule, so this is the app's planning surface.
+// The planning surface: every piece on its publish date (falling back to the
+// creation date), colored by status, with each campaign's due date beside
+// it so owned and sponsored work share one schedule.
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -48,6 +51,22 @@ export default function Calendar(): ReactElement {
   const content: ContentSummary[] = useMemo(() => data?.content ?? [], [data]);
   const error = queryError ? (queryError as Error).message : null;
 
+  // Best-effort: the calendar still shows content when campaigns fail to load.
+  const campaignsQuery = useQuery({
+    queryKey: ['campaigns'],
+    queryFn: () => listAllCampaigns(apiFetch).catch(() => ({ campaigns: [] as Campaign[] })),
+  });
+  const dueByDay = useMemo(() => {
+    const map = new Map<string, Campaign[]>();
+    for (const c of campaignsQuery.data?.campaigns ?? []) {
+      if (!c.endDate) continue;
+      const key = c.endDate.slice(0, 10);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(c);
+    }
+    return map;
+  }, [campaignsQuery.data]);
+
   const byDay = useMemo(() => {
     const map = new Map<string, ContentSummary[]>();
     for (const c of content) {
@@ -68,6 +87,8 @@ export default function Calendar(): ReactElement {
     for (let d = 1; d <= daysInMonth; d++) {
       out.push(`${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     }
+    // Trailing blanks so the last week is a full row.
+    while (out.length % 7 !== 0) out.push(null);
     return out;
   }, [year, month]);
 
@@ -87,27 +108,30 @@ export default function Calendar(): ReactElement {
 
   return (
     <section className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-foreground">Calendar</h1>
-          <p className="text-sm text-muted-foreground">Your content by publish date, colored by status.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => step(-1)}>← Prev</button>
-          <span className="min-w-40 text-center font-medium text-foreground">{monthLabel(year, month)}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => step(1)}>Next →</button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={goToday}>Today</button>
-        </div>
-      </header>
+      <PageHeader
+        title="Calendar"
+        description="Content on its publish date and campaigns on their due date."
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => step(-1)}>← Prev</button>
+            <span className="min-w-40 text-center font-medium text-foreground">{monthLabel(year, month)}</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => step(1)}>Next →</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={goToday}>Today</button>
+          </>
+        }
+      />
 
       {error && <p className="form-error">Could not load content: {error}</p>}
 
       <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
         {(Object.keys(STATUS_DOT) as ContentStatus[]).map((s) => (
-          <span key={s} className="flex items-center gap-1.5 capitalize">
-            <span className={`inline-block w-2.5 h-2.5 rounded-full ${STATUS_DOT[s]}`} />{s}
+          <span key={s} className="flex items-center gap-1.5">
+            <span className={`inline-block w-2.5 h-2.5 rounded-full ${STATUS_DOT[s]}`} />{CONTENT_STATUS_LABEL[s]}
           </span>
         ))}
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block w-2.5 h-2.5 rounded-sm bg-primary-500" />Campaign due
+        </span>
       </div>
 
       <div className="grid grid-cols-7 gap-px rounded-lg overflow-hidden border border-border bg-border">
@@ -122,6 +146,18 @@ export default function Calendar(): ReactElement {
                   {Number(key.slice(8))}
                 </div>
                 <ul className="space-y-1">
+                  {(dueByDay.get(key) ?? []).map((c) => (
+                    <li key={c.campaign_id}>
+                      <Link
+                        to={`/campaigns/${c.campaign_id}`}
+                        className="flex items-center gap-1 text-xs font-medium text-primary-700 hover:underline truncate"
+                        title={`Campaign due: ${c.name}`}
+                      >
+                        <span className="inline-block w-1.5 h-1.5 rounded-sm shrink-0 bg-primary-500" />
+                        <span className="truncate">Due: {c.name}</span>
+                      </Link>
+                    </li>
+                  ))}
                   {(byDay.get(key) ?? []).map((c) => (
                     <li key={c.content_id}>
                       <Link

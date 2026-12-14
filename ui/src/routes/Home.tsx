@@ -4,31 +4,50 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 import { listAllCampaigns } from '../api/campaigns';
-import { listAllVendors } from '../api/vendors';
 import { getRevenue } from '../api/revenue';
 import { listContent } from '../api/content';
-import type { Campaign, ContentSummary, RevenueResponse, Vendor } from '../api/types';
-import RevenueChart from '../components/RevenueChart';
+import type { Campaign, ContentSummary } from '../api/types';
+import PageHeader from '../components/PageHeader';
 import UploadBriefButton from '../components/UploadBriefButton';
-import { formatMoney } from '../lib/format';
+import { contentStage, contentTypeLabel } from '../lib/content';
+import { daysUntil, formatMoney, formatShortDate, titleCase } from '../lib/format';
+import { useSponsorName } from '../lib/useSponsorName';
 
 const CURRENT_YEAR = new Date().getUTCFullYear();
 
-interface DashboardData {
-  content: ContentSummary[];
-  campaigns: Campaign[];
-  vendorMap: Map<string, Vendor>;
-  thisYear: RevenueResponse;
-  lastYear: RevenueResponse | null;
+// How far ahead a deadline or a publish date counts as "coming up".
+const SOON_DAYS = 7;
+
+type Tone = 'error' | 'warning' | 'neutral';
+
+const TONE_CLASS: Record<Tone, string> = {
+  error: 'bg-error-100 text-error-700',
+  warning: 'bg-warning-100 text-warning-800',
+  neutral: 'bg-secondary-100 text-secondary-700',
+};
+
+interface AttentionItem {
+  key: string;
+  to: string;
+  title: string;
+  detail: string;
+  pill: string;
+  tone: Tone;
+  // Sort key: the most overdue first, then the nearest date.
+  rank: number;
 }
 
+// Home answers one question: what needs me today? It lists the work with a
+// date attached first, then the content and campaigns still in flight, then
+// how the year's sponsorship money is tracking.
 export default function Home(): ReactElement {
   const apiFetch = useApiFetch();
+  const sponsorName = useSponsorName();
 
-  // Content leads the dashboard; the rest enriches the sponsorship view.
   // The key keeps the ['content'] prefix so creating content elsewhere
   // invalidates this too, but stays distinct from the Content route's
-  // infinite query.
+  // infinite query. Best-effort: a content failure leaves the campaign half
+  // of the page working.
   const contentQuery = useQuery({
     queryKey: ['content', { view: 'dashboard' }],
     queryFn: () =>
@@ -38,359 +57,322 @@ export default function Home(): ReactElement {
     queryKey: ['campaigns'],
     queryFn: () => listAllCampaigns(apiFetch),
   });
-  const thisYearQuery = useQuery({
+  const revenueQuery = useQuery({
     queryKey: ['revenue', { year: CURRENT_YEAR, grouping: 'month' }],
     queryFn: () => getRevenue(apiFetch, { year: CURRENT_YEAR, grouping: 'month' }),
   });
-  // Best-effort: names enrich the lists, last year only drives a delta.
-  const vendorsQuery = useQuery({
-    queryKey: ['vendors', { bestEffort: true }],
-    queryFn: () => listAllVendors(apiFetch).catch(() => ({ vendors: [] as Vendor[] })),
-  });
-  const lastYearQuery = useQuery({
-    queryKey: ['revenue', { year: CURRENT_YEAR - 1 }],
-    queryFn: () => getRevenue(apiFetch, { year: CURRENT_YEAR - 1 }).catch(() => null),
-  });
 
-  // Only campaigns and this-year revenue can actually fail (the rest are
-  // caught above), matching the old Promise.all error behavior.
-  const errorObj = campaignsQuery.error ?? thisYearQuery.error;
-  const error = errorObj ? (errorObj as Error).message : null;
+  const content = contentQuery.data?.content;
+  const campaigns = campaignsQuery.data?.campaigns;
+  const revenue = revenueQuery.data;
 
-  const data = useMemo<DashboardData | null>(() => {
-    if (
-      contentQuery.data === undefined ||
-      campaignsQuery.data === undefined ||
-      thisYearQuery.data === undefined ||
-      vendorsQuery.data === undefined ||
-      lastYearQuery.data === undefined
-    ) {
-      return null;
-    }
-    return {
-      content: contentQuery.data.content,
-      campaigns: campaignsQuery.data.campaigns,
-      vendorMap: new Map(vendorsQuery.data.vendors.map((v) => [v.vendor_id, v])),
-      thisYear: thisYearQuery.data,
-      lastYear: lastYearQuery.data,
-    };
-  }, [contentQuery.data, campaignsQuery.data, thisYearQuery.data, vendorsQuery.data, lastYearQuery.data]);
-
-  const partnerName = useMemo(() => {
-    return (c: Campaign): string => {
-      if (c.vendor_id) {
-        const v = data?.vendorMap.get(c.vendor_id);
-        if (v) return v.name;
-      }
-      return c.sponsor ?? 'Unknown partner';
-    };
-  }, [data]);
-
-  const deadlines = useMemo(() => {
-    if (!data) return [];
-    return data.campaigns
-      .filter((c) => c.status !== 'completed' && c.endDate)
-      .map((c) => ({ campaign: c, days: daysUntil(c.endDate as string) }))
-      .sort((a, b) => a.days - b.days)
-      .slice(0, 6);
-  }, [data]);
-
-  const recentGigs = useMemo(() => {
-    if (!data) return [];
-    return data.campaigns
-      .map((c) => ({ campaign: c, when: gigDate(c) }))
-      .sort((a, b) => b.when.localeCompare(a.when))
-      .slice(0, 6);
-  }, [data]);
-
-  const activeCount = useMemo(
-    () => data?.campaigns.filter((c) => c.status === 'active').length ?? 0,
-    [data],
+  const attention = useMemo(
+    () => buildAttention(content ?? [], campaigns ?? [], sponsorName),
+    [content, campaigns, sponsorName],
   );
 
-  const recentContent = useMemo(() => {
-    if (!data) return [];
-    return [...data.content]
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .slice(0, 6);
-  }, [data]);
+  const inProgress = useMemo(
+    () =>
+      (content ?? [])
+        .filter((c) => c.status === 'draft' || c.status === 'scheduled')
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .slice(0, 6),
+    [content],
+  );
 
-  if (error) {
+  const recentlyPublished = useMemo(
+    () =>
+      (content ?? [])
+        .filter((c) => c.status === 'published')
+        .sort((a, b) => publishedOn(b).localeCompare(publishedOn(a)))
+        .slice(0, 4),
+    [content],
+  );
+
+  const openCampaigns = useMemo(
+    () =>
+      (campaigns ?? [])
+        .filter((c) => c.status !== 'completed')
+        // Dated campaigns first, nearest deadline at the top.
+        .sort((a, b) => (a.endDate ?? '9999').localeCompare(b.endDate ?? '9999'))
+        .slice(0, 6),
+    [campaigns],
+  );
+
+  const errorObj = campaignsQuery.error ?? revenueQuery.error;
+  if (errorObj) {
     return (
       <section className="space-y-4">
-        <h1 className="text-3xl font-semibold text-foreground">Dashboard</h1>
-        <p className="form-error">Could not load your dashboard: {error}</p>
+        <PageHeader title="Home" />
+        <p className="form-error">Could not load your home page: {(errorObj as Error).message}</p>
       </section>
     );
   }
 
-  if (!data) {
+  if (content === undefined || campaigns === undefined || revenue === undefined) {
     return (
       <section className="space-y-6">
-        <h1 className="text-3xl font-semibold text-foreground">Dashboard</h1>
+        <PageHeader title="Home" />
         <p className="text-muted-foreground">Loading...</p>
       </section>
     );
   }
 
-  const { thisYear, lastYear } = data;
-  const currency = thisYear.currency;
-  const outstanding = thisYear.booked.amount - thisYear.received.amount;
-  const bookedDelta =
-    lastYear && lastYear.booked.amount > 0
-      ? ((thisYear.booked.amount - lastYear.booked.amount) / lastYear.booked.amount) * 100
-      : null;
+  const actions = (
+    <>
+      <UploadBriefButton className="btn btn-secondary w-auto" />
+      <Link to="/content?new=1" className="btn btn-primary w-auto">
+        New content
+      </Link>
+    </>
+  );
 
-  const noData =
-    data.content.length === 0 &&
-    data.campaigns.length === 0 &&
-    thisYear.total.amount === 0 &&
-    (!lastYear || lastYear.total.amount === 0);
-
-  if (noData) {
+  if (content.length === 0 && campaigns.length === 0) {
     return (
       <section className="space-y-6">
-        <DashboardHeader />
-        <div className="card card-body text-center py-16 space-y-4">
-          <p className="text-muted-foreground">
-            Nothing here yet. Create your first piece, or upload a brief to start a campaign.
+        <PageHeader title="Home" actions={actions} />
+        <div className="card card-body text-center py-16 space-y-2">
+          <p className="font-medium text-foreground">Nothing here yet</p>
+          <p className="text-sm text-muted-foreground">
+            Add your first piece of content, or upload a sponsor brief to start a campaign.
           </p>
-          <div className="flex flex-wrap justify-center gap-2">
-            <Link to="/content" className="btn btn-primary w-auto">
-              Create your first piece
-            </Link>
-            <UploadBriefButton className="btn btn-secondary w-auto" />
-          </div>
         </div>
       </section>
     );
   }
 
+  const outstanding = revenue.booked.amount - revenue.received.amount;
+
   return (
-    <section className="space-y-8">
-      <DashboardHeader />
+    <section className="space-y-6">
+      <PageHeader
+        title="Home"
+        description="What needs you today, and what is still in flight."
+        actions={actions}
+      />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          label={`Booked in ${CURRENT_YEAR}`}
-          value={formatMoney(thisYear.booked.amount, currency)}
-          sub={
-            bookedDelta !== null ? (
-              <DeltaBadge pct={bookedDelta} />
-            ) : (
-              <span className="text-muted-foreground">
-                {thisYear.booked.campaignCount} campaign
-                {thisYear.booked.campaignCount === 1 ? '' : 's'}
-              </span>
-            )
-          }
-        />
-        <StatCard
-          label={`Received in ${CURRENT_YEAR}`}
-          value={formatMoney(thisYear.received.amount, currency)}
-          sub={
-            <span className="text-muted-foreground">
-              {thisYear.booked.amount > 0
-                ? `${Math.round((thisYear.received.amount / thisYear.booked.amount) * 100)}% of booked`
-                : 'Paid to date'}
-            </span>
-          }
-        />
-        <StatCard
-          label="Outstanding"
-          value={formatMoney(outstanding, currency)}
-          accent={outstanding > 0 ? 'warning' : 'success'}
-          sub={
-            <span className="text-muted-foreground">
-              {outstanding > 0 ? 'Awaiting payment' : 'All caught up'}
-            </span>
-          }
-        />
-        <StatCard
-          label="Active campaigns"
-          value={String(activeCount)}
-          sub={
-            <Link to="/campaigns" className="text-primary-600 hover:underline">
-              View all
-            </Link>
-          }
-        />
-      </div>
-
-      <PanelCard
-        title="Recent content"
-        action={<Link to="/content" className="btn-link">All content</Link>}
-      >
-        {recentContent.length === 0 ? (
-          <EmptyRow message="No content yet. Create your first piece to get started." />
+      <Panel title="Needs attention">
+        {attention.length === 0 ? (
+          <EmptyRow message="Nothing is due or waiting on you." />
         ) : (
           <ul className="divide-y divide-border">
-            {recentContent.map((c) => (
-              <li key={c.content_id} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <Link
-                      to={`/content/${c.content_id}`}
-                      className="text-sm font-medium text-foreground hover:text-primary-600 hover:underline truncate block"
-                    >
-                      {c.title}
-                    </Link>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {[c.type, c.status].filter(Boolean).join(' · ')} · {formatShortDate(c.created_at)}
-                    </p>
-                  </div>
-                  <span
-                    className={`status-pill shrink-0 ${
-                      c.campaign_id
-                        ? 'bg-primary-100 text-primary-700'
-                        : 'bg-secondary-100 text-secondary-700'
-                    }`}
-                  >
-                    {c.campaign_id ? 'Sponsored' : 'Owned'}
-                  </span>
-                </div>
-              </li>
+            {attention.map((item) => (
+              <Row
+                key={item.key}
+                to={item.to}
+                title={item.title}
+                detail={item.detail}
+                right={<span className={`status-pill ${TONE_CLASS[item.tone]}`}>{item.pill}</span>}
+              />
             ))}
           </ul>
         )}
-      </PanelCard>
+      </Panel>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <PanelCard
-          title="Upcoming deadlines"
-          action={<Link to="/campaigns" className="btn-link">All campaigns</Link>}
-        >
-          {deadlines.length === 0 ? (
-            <EmptyRow message="No open deadlines. Nice and clear." />
-          ) : (
-            <ul className="divide-y divide-border">
-              {deadlines.map(({ campaign, days }) => {
-                const meta = deadlineMeta(days);
-                return (
-                  <li key={campaign.campaign_id} className="py-3 first:pt-0 last:pb-0">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <Link
-                          to={`/campaigns/${campaign.campaign_id}`}
-                          className="text-sm font-medium text-foreground hover:text-primary-600 hover:underline truncate block"
-                        >
-                          {campaign.name}
-                        </Link>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {partnerName(campaign)} · due {formatShortDate(campaign.endDate as string)}
-                        </p>
-                      </div>
-                      <span className={`status-pill shrink-0 ${meta.className}`}>{meta.label}</span>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </PanelCard>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <div className="space-y-6">
+          <Panel
+            title="Content in progress"
+            action={<Link to="/content" className="btn-link">All content</Link>}
+          >
+            {inProgress.length === 0 ? (
+              <EmptyRow message="No drafts or scheduled pieces." />
+            ) : (
+              <ul className="divide-y divide-border">
+                {inProgress.map((c) => (
+                  <ContentRow key={c.content_id} content={c} />
+                ))}
+              </ul>
+            )}
+          </Panel>
 
-        <PanelCard
-          title="Recent gigs"
-          action={<Link to="/revenue" className="btn-link">Revenue</Link>}
-        >
-          {recentGigs.length === 0 ? (
-            <EmptyRow message="No gigs recorded yet." />
-          ) : (
-            <ul className="divide-y divide-border">
-              {recentGigs.map(({ campaign, when }) => (
-                <li key={campaign.campaign_id} className="py-3 first:pt-0 last:pb-0">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <Link
-                        to={`/campaigns/${campaign.campaign_id}`}
-                        className="text-sm font-medium text-foreground hover:text-primary-600 hover:underline truncate block"
-                      >
-                        {campaign.name}
-                      </Link>
-                      <p className="text-xs text-muted-foreground truncate">
-                        {partnerName(campaign)} · {formatShortDate(when)}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-sm font-semibold text-foreground">
-                        {campaign.payout
-                          ? formatMoney(campaign.payout.amount, campaign.payout.currency)
-                          : '—'}
-                      </div>
-                      {campaign.payout && (
-                        <div className="text-xs">
-                          {campaign.payout.paid ? (
-                            <span className="text-success-700">Paid</span>
-                          ) : (
-                            <span className="text-warning-700">Unpaid</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
+          {recentlyPublished.length > 0 && (
+            <Panel title="Recently published">
+              <ul className="divide-y divide-border">
+                {recentlyPublished.map((c) => (
+                  <ContentRow key={c.content_id} content={c} />
+                ))}
+              </ul>
+            </Panel>
           )}
-        </PanelCard>
+        </div>
+
+        <div className="space-y-6">
+          <Panel
+            title="Open campaigns"
+            action={<Link to="/campaigns" className="btn-link">All campaigns</Link>}
+          >
+            {openCampaigns.length === 0 ? (
+              <EmptyRow message="No open campaigns." />
+            ) : (
+              <ul className="divide-y divide-border">
+                {openCampaigns.map((c) => (
+                  <Row
+                    key={c.campaign_id}
+                    to={`/campaigns/${c.campaign_id}`}
+                    title={c.name}
+                    detail={[
+                      sponsorName(c),
+                      c.endDate ? `due ${formatShortDate(c.endDate)}` : null,
+                      c.payout ? formatMoney(c.payout.amount, c.payout.currency) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    right={<span className={`status-pill status-${c.status}`}>{titleCase(c.status)}</span>}
+                  />
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel
+            title={`Sponsorship revenue in ${CURRENT_YEAR}`}
+            action={<Link to="/revenue" className="btn-link">Revenue</Link>}
+          >
+            <dl className="grid grid-cols-3 gap-4">
+              <Money label="Booked" value={formatMoney(revenue.booked.amount, revenue.currency)} />
+              <Money label="Received" value={formatMoney(revenue.received.amount, revenue.currency)} />
+              <Money
+                label="Outstanding"
+                value={formatMoney(outstanding, revenue.currency)}
+                className={outstanding > 0 ? 'text-warning-700' : 'text-success-700'}
+              />
+            </dl>
+          </Panel>
+        </div>
       </div>
-
-      <section className="space-y-3">
-        <h2 className="text-lg font-semibold text-foreground">Revenue trend · {CURRENT_YEAR}</h2>
-        <RevenueChart year={CURRENT_YEAR} monthGroups={thisYear.groups} currency={currency} />
-      </section>
     </section>
   );
 }
 
-function DashboardHeader(): ReactElement {
+// Everything with a date that has passed or lands within the week, plus
+// finished work that has not been paid.
+function buildAttention(
+  content: ContentSummary[],
+  campaigns: Campaign[],
+  sponsorName: (c: Campaign) => string | null,
+): AttentionItem[] {
+  const items: AttentionItem[] = [];
+
+  for (const c of campaigns) {
+    const to = `/campaigns/${c.campaign_id}`;
+    const sponsor = sponsorName(c);
+    const inFlight = c.status === 'draft' || c.status === 'active';
+
+    if (inFlight && c.endDate) {
+      const days = daysUntil(c.endDate);
+      if (days <= SOON_DAYS) {
+        items.push({
+          key: `due-${c.campaign_id}`,
+          to,
+          title: c.name,
+          detail: [sponsor, `Campaign due ${formatShortDate(c.endDate)}`].filter(Boolean).join(' · '),
+          pill: dueLabel(days),
+          tone: days < 0 ? 'error' : 'warning',
+          rank: days,
+        });
+      }
+    }
+
+    // Delivered work that still has money owed.
+    if (!inFlight && c.payout && !c.payout.paid) {
+      items.push({
+        key: `unpaid-${c.campaign_id}`,
+        to,
+        title: c.name,
+        detail: [sponsor, `${formatMoney(c.payout.amount, c.payout.currency)} not marked paid`]
+          .filter(Boolean)
+          .join(' · '),
+        pill: 'Unpaid',
+        tone: 'warning',
+        rank: SOON_DAYS + 1,
+      });
+    }
+  }
+
+  for (const c of content) {
+    if (c.status !== 'scheduled' || !c.publish_date) continue;
+    const days = daysUntil(c.publish_date);
+    if (days > SOON_DAYS) continue;
+    items.push({
+      key: `publish-${c.content_id}`,
+      to: `/content/${c.content_id}`,
+      title: c.title,
+      detail:
+        days < 0
+          ? `Scheduled for ${formatShortDate(c.publish_date)} and still not published`
+          : `${contentTypeLabel(c.type)} scheduled for ${formatShortDate(c.publish_date)}`,
+      pill: days < 0 ? 'Past its date' : publishLabel(days),
+      tone: days < 0 ? 'error' : 'neutral',
+      rank: days,
+    });
+  }
+
+  return items.sort((a, b) => a.rank - b.rank);
+}
+
+function dueLabel(days: number): string {
+  if (days < 0) return `${Math.abs(days)}d overdue`;
+  if (days === 0) return 'Due today';
+  if (days === 1) return 'Due tomorrow';
+  return `Due in ${days}d`;
+}
+
+function publishLabel(days: number): string {
+  if (days === 0) return 'Publishes today';
+  if (days === 1) return 'Publishes tomorrow';
+  return `Publishes in ${days}d`;
+}
+
+// The day a published piece went out, for ordering the recent list.
+function publishedOn(c: ContentSummary): string {
+  return c.publish_date ?? c.created_at.slice(0, 10);
+}
+
+function ContentRow({ content }: { content: ContentSummary }): ReactElement {
+  const stage = contentStage(content);
   return (
-    <header className="flex flex-wrap items-end justify-between gap-4">
-      <div className="space-y-1">
-        <h1 className="text-3xl font-semibold text-foreground">Dashboard</h1>
-        <p className="text-muted-foreground">
-          Your latest content, plus any sponsorships and how the year is tracking.
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <UploadBriefButton className="btn btn-secondary w-auto" />
-        <Link to="/content" className="btn btn-primary w-auto">
-          New content
-        </Link>
-      </div>
-    </header>
+    <Row
+      to={`/content/${content.content_id}`}
+      title={content.title}
+      detail={[contentTypeLabel(content.type), stage.when, content.campaign_id ? 'Sponsored' : null]
+        .filter(Boolean)
+        .join(' · ')}
+      right={<span className={`status-pill ${stage.className}`}>{stage.label}</span>}
+    />
   );
 }
 
-function StatCard({
-  label,
-  value,
-  sub,
-  accent,
+function Row({
+  to,
+  title,
+  detail,
+  right,
 }: {
-  label: string;
-  value: string;
-  sub?: ReactNode;
-  accent?: 'warning' | 'success';
+  to: string;
+  title: string;
+  detail: string;
+  right: ReactNode;
 }): ReactElement {
-  const valueColor =
-    accent === 'warning'
-      ? 'text-warning-700'
-      : accent === 'success'
-        ? 'text-success-700'
-        : 'text-foreground';
   return (
-    <div className="card card-body !py-4">
-      <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-      </span>
-      <span className={`text-2xl font-semibold mt-1 block ${valueColor}`}>{value}</span>
-      {sub && <span className="text-xs mt-1 block">{sub}</span>}
-    </div>
+    <li className="py-3 first:pt-0 last:pb-0">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <Link
+            to={to}
+            className="text-sm font-medium text-foreground hover:text-primary-600 hover:underline truncate block"
+          >
+            {title}
+          </Link>
+          {detail && <p className="text-xs text-muted-foreground truncate">{detail}</p>}
+        </div>
+        <div className="shrink-0">{right}</div>
+      </div>
+    </li>
   );
 }
 
-function PanelCard({
+function Panel({
   title,
   action,
   children,
@@ -410,53 +392,23 @@ function PanelCard({
   );
 }
 
-function DeltaBadge({ pct }: { pct: number }): ReactElement {
-  const rounded = Math.round(pct);
-  const up = rounded >= 0;
+function Money({
+  label,
+  value,
+  className = 'text-foreground',
+}: {
+  label: string;
+  value: string;
+  className?: string;
+}): ReactElement {
   return (
-    <span className={up ? 'text-success-700' : 'text-error-600'}>
-      {up ? '▲' : '▼'} {Math.abs(rounded)}% vs {CURRENT_YEAR - 1}
-    </span>
+    <div>
+      <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className={`text-xl font-semibold mt-1 tabular-nums ${className}`}>{value}</dd>
+    </div>
   );
 }
 
 function EmptyRow({ message }: { message: string }): ReactElement {
   return <p className="text-sm text-muted-foreground py-2">{message}</p>;
-}
-
-function deadlineMeta(days: number): { label: string; className: string } {
-  if (days < 0) {
-    return { label: `${Math.abs(days)}d overdue`, className: 'bg-error-100 text-error-700' };
-  }
-  if (days === 0) return { label: 'Due today', className: 'bg-warning-100 text-warning-800' };
-  if (days === 1) return { label: 'Tomorrow', className: 'bg-warning-100 text-warning-800' };
-  if (days <= 7) return { label: `${days}d left`, className: 'bg-warning-100 text-warning-800' };
-  return { label: `${days}d left`, className: 'bg-secondary-100 text-secondary-700' };
-}
-
-// Whole-day difference between a YYYY-MM-DD date and today, in UTC.
-// Positive = future, negative = past.
-function daysUntil(dateStr: string): number {
-  const target = Date.parse(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  const now = new Date();
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return Math.round((target - today) / 86_400_000);
-}
-
-// The date a gig is anchored to for "recent" ordering: when it wrapped,
-// else when it started, else when the record was created.
-function gigDate(c: Campaign): string {
-  return c.endDate ?? c.startDate ?? c.created_at.slice(0, 10);
-}
-
-function formatShortDate(iso: string): string {
-  const value = iso.length <= 10 ? `${iso}T00:00:00Z` : iso;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(d);
 }

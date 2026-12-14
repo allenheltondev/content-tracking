@@ -29,7 +29,7 @@ export default function DeleteVendorModal({
   const isBlocked = blockingCampaignCount !== null && blockingCampaignCount > 0;
 
   return (
-    <Modal open={open} title="Delete vendor" onClose={() => (!busy ? onClose() : undefined)}>
+    <Modal open={open} title="Delete sponsor" onClose={() => (!busy ? onClose() : undefined)}>
       {isBlocked ? (
         <div className="space-y-3">
           <p className="text-sm text-foreground">

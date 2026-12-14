@@ -953,7 +953,7 @@ function GenerateApiKeyDialog({
           </select>
           <span className="field-hint">
             {access === 'read'
-              ? 'Reads campaigns, vendors, analytics, and reports. Changes nothing.'
+              ? 'Reads campaigns, sponsors, analytics, and reports. Changes nothing.'
               : 'Also publishes content and creates, edits, and deletes campaign data.'}
           </span>
         </label>

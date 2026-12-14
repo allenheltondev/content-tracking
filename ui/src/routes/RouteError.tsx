@@ -9,7 +9,7 @@ export function NotFound(): ReactElement {
       <h1 className="text-2xl font-semibold text-foreground">Page not found</h1>
       <p className="text-muted-foreground">That page doesn't exist or has moved.</p>
       <Link to="/" className="btn btn-primary">
-        Go to dashboard
+        Go home
       </Link>
     </section>
   );
@@ -37,7 +37,7 @@ export default function RouteError(): ReactElement {
         </button>
         {/* A full load, since the router state may be what broke. */}
         <a href="/" className="btn btn-secondary">
-          Go to dashboard
+          Go home
         </a>
       </div>
     </section>

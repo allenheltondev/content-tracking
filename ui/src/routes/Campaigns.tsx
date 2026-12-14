@@ -7,14 +7,19 @@ import { createCampaign, listCampaigns } from '../api/campaigns';
 import type { CampaignStatus, CreateCampaignRequest } from '../api/types';
 import Modal from '../components/Modal';
 import CreateCampaignForm from '../components/CreateCampaignForm';
-import { formatDateRange } from '../lib/format';
+import PageHeader from '../components/PageHeader';
+import UploadBriefButton from '../components/UploadBriefButton';
+import { daysUntil, formatMoney, formatShortDate, titleCase } from '../lib/format';
+import { useSponsorName } from '../lib/useSponsorName';
 
 type StatusFilter = 'all' | CampaignStatus;
+const STATUS_FILTERS: StatusFilter[] = ['all', 'draft', 'active', 'monitoring', 'completed'];
 
 export default function Campaigns(): ReactElement {
   const apiFetch = useApiFetch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const sponsorName = useSponsorName();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -45,39 +50,48 @@ export default function Campaigns(): ReactElement {
   };
 
   return (
-    <section className="space-y-4">
-      <header className="flex items-start justify-between gap-4">
-        <h1 className="text-2xl font-semibold text-foreground">Campaigns</h1>
-        <button type="button" className="btn btn-primary" onClick={() => setModalOpen(true)}>
-          Create campaign
-        </button>
-      </header>
+    <section className="space-y-6">
+      <PageHeader
+        title="Campaigns"
+        description="Paid work for a sponsor: the brief, the deliverable, its promotion and the payout."
+        actions={
+          <>
+            <UploadBriefButton className="btn btn-secondary" />
+            <button type="button" className="btn btn-primary" onClick={() => setModalOpen(true)}>
+              New campaign
+            </button>
+          </>
+        }
+      />
 
-      <div className="flex items-center gap-3">
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">Status</span>
-          <select
-            className="input w-auto py-1.5"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Status">
+        {STATUS_FILTERS.map((s) => (
+          <button
+            key={s}
+            type="button"
+            onClick={() => setStatusFilter(s)}
+            aria-pressed={statusFilter === s}
+            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+              statusFilter === s
+                ? 'bg-primary-100 text-primary-700'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+            }`}
           >
-            <option value="all">All</option>
-            <option value="draft">Draft</option>
-            <option value="active">Active</option>
-            <option value="monitoring">Monitoring</option>
-            <option value="completed">Completed</option>
-          </select>
-        </label>
+            {titleCase(s)}
+          </button>
+        ))}
       </div>
 
       {error && <p className="form-error">{error}</p>}
       {campaigns === null && !error && <p className="text-muted-foreground">Loading...</p>}
       {campaigns && campaigns.length === 0 && (
-        <div className="card card-body text-center py-12 space-y-4">
-          <p className="text-muted-foreground">No campaigns yet.</p>
-          <button type="button" className="btn btn-primary" onClick={() => setModalOpen(true)}>
-            Create your first campaign
-          </button>
+        <div className="card card-body text-center py-12 text-muted-foreground">
+          <p className="text-foreground font-medium">
+            {statusFilter === 'all' ? 'No campaigns yet' : `No ${statusFilter} campaigns`}
+          </p>
+          {statusFilter === 'all' && (
+            <p className="text-sm mt-1">Upload a sponsor brief, or start one with New campaign.</p>
+          )}
         </div>
       )}
       {campaigns && campaigns.length > 0 && (
@@ -85,11 +99,11 @@ export default function Campaigns(): ReactElement {
         <table className="data-table">
           <thead>
             <tr>
-              <th>Name</th>
+              <th>Campaign</th>
               <th>Sponsor</th>
               <th>Status</th>
-              <th>Dates</th>
-              <th>Created</th>
+              <th>Due</th>
+              <th className="text-right">Payout</th>
             </tr>
           </thead>
           <tbody>
@@ -100,12 +114,36 @@ export default function Campaigns(): ReactElement {
                     {c.name}
                   </Link>
                 </td>
-                <td className="text-muted-foreground">{c.sponsor ?? '-'}</td>
-                <td>
-                  <span className={`status-pill status-${c.status}`}>{c.status}</span>
+                <td className="text-muted-foreground">
+                  {c.vendor_id ? (
+                    <Link to={`/vendors/${c.vendor_id}`} className="hover:underline">
+                      {sponsorName(c) ?? c.vendor_id}
+                    </Link>
+                  ) : (
+                    (c.sponsor ?? '-')
+                  )}
                 </td>
-                <td className="text-muted-foreground">{formatDateRange(c.startDate, c.endDate)}</td>
-                <td className="text-muted-foreground">{formatCreatedAt(c.created_at)}</td>
+                <td>
+                  <span className={`status-pill status-${c.status}`}>{titleCase(c.status)}</span>
+                </td>
+                <td className="text-muted-foreground">
+                  {c.endDate ? formatShortDate(c.endDate) : '-'}
+                  {c.endDate && c.status !== 'completed' && c.status !== 'monitoring' && daysUntil(c.endDate) < 0 && (
+                    <span className="ml-2 text-error-600">{Math.abs(daysUntil(c.endDate))}d overdue</span>
+                  )}
+                </td>
+                <td className="text-right tabular-nums">
+                  {c.payout ? (
+                    <>
+                      {formatMoney(c.payout.amount, c.payout.currency)}
+                      <span className={`ml-2 text-xs ${c.payout.paid ? 'text-success-700' : 'text-warning-700'}`}>
+                        {c.payout.paid ? 'Paid' : 'Unpaid'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">-</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -125,7 +163,7 @@ export default function Campaigns(): ReactElement {
 
       <Modal
         open={modalOpen}
-        title="Create campaign"
+        title="New campaign"
         onClose={() => {
           if (!busy) {
             setModalOpen(false);
@@ -145,8 +183,4 @@ export default function Campaigns(): ReactElement {
       </Modal>
     </section>
   );
-}
-
-function formatCreatedAt(iso: string): string {
-  return iso.slice(0, 10);
 }

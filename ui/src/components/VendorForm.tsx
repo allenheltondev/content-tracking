@@ -78,12 +78,12 @@ export default function VendorForm({
     const vendorId = form.vendor_id.trim();
     if (!isUpdate) {
       if (vendorId.length === 0) {
-        setValidationError('Vendor ID is required.');
+        setValidationError('Sponsor ID is required.');
         return;
       }
       if (!VENDOR_ID_RE.test(vendorId)) {
         setValidationError(
-          'Vendor ID can only contain letters, digits, underscores, and hyphens (max 80).',
+          'Sponsor ID can only contain letters, digits, underscores, and hyphens (max 80).',
         );
         return;
       }
@@ -134,7 +134,7 @@ export default function VendorForm({
 
       {!isUpdate && (
         <label className="block">
-          <span className="field-label">Vendor ID</span>
+          <span className="field-label">Sponsor ID</span>
           <input
             type="text"
             className="input font-mono"

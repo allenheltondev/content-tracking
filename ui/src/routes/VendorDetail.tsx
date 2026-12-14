@@ -119,7 +119,7 @@ export default function VendorDetail(): ReactElement {
   if (loadError) {
     return (
       <section className="space-y-2">
-        <h1 className="text-2xl font-semibold">Vendor not found</h1>
+        <h1 className="text-2xl font-semibold">Sponsor not found</h1>
         <p className="form-error">{loadError}</p>
         <Link to="/vendors" className="btn-link">
           Back to vendors
@@ -131,7 +131,7 @@ export default function VendorDetail(): ReactElement {
   if (!vendor) {
     return (
       <section>
-        <h1 className="text-2xl font-semibold">Vendor</h1>
+        <h1 className="text-2xl font-semibold">Sponsor</h1>
         <p className="text-muted-foreground">Loading...</p>
       </section>
     );
@@ -271,7 +271,7 @@ export default function VendorDetail(): ReactElement {
           <p className="text-muted-foreground">Loading campaigns...</p>
         )}
         {campaigns && campaigns.length === 0 && (
-          <p className="text-muted-foreground">No campaigns yet for this vendor.</p>
+          <p className="text-muted-foreground">No campaigns yet for this sponsor.</p>
         )}
         {campaigns && campaigns.length > 0 && (
           <div className="overflow-x-auto">

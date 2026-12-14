@@ -91,9 +91,9 @@ export default function Insights(): ReactElement {
     <section className="space-y-6">
       <header className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-2xl font-semibold text-foreground">Trends &amp; insights</h1>
+          <h1 className="text-2xl font-semibold text-foreground">Insights</h1>
           <p className="text-sm text-muted-foreground">
-            Engagement across all your tracked content over time, with your top performers.
+            Engagement on the posts you track for campaigns, over time, with your top performers.
           </p>
         </div>
         <div className="flex gap-1" role="group" aria-label="Date range">
@@ -121,7 +121,7 @@ export default function Insights(): ReactElement {
         <p className="text-muted-foreground">Loading…</p>
       ) : !hasAnyData ? (
         <div className="card card-body text-center text-muted-foreground py-10">
-          <p className="text-foreground font-medium">No tracked content yet</p>
+          <p className="text-foreground font-medium">No tracked posts yet</p>
           <p className="text-sm mt-1">
             Register social or content posts on a campaign and capture their engagement with the
             Booked extension. Trends appear here once there's data.

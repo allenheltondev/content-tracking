@@ -207,14 +207,14 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
           ) : campaign.sponsor ? (
             <span className="text-muted-foreground">{campaign.sponsor}</span>
           ) : (
-            <span className="text-muted-foreground italic">No vendor</span>
+            <span className="text-muted-foreground italic">No sponsor</span>
           )}
           <EditIconButton
             onClick={() => {
               setError(null);
               setEditing(true);
             }}
-            label={hasVendor ? 'Change vendor' : campaign.sponsor ? 'Link vendor' : 'Add vendor'}
+            label={hasVendor ? 'Change sponsor' : campaign.sponsor ? 'Link sponsor' : 'Add sponsor'}
           />
         </span>
       ) : (
@@ -226,7 +226,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
             disabled={busy}
             refreshSignal={refreshSignal}
             autoFocus
-            ariaLabel="Select vendor"
+            ariaLabel="Select sponsor"
           />
           <div className="flex items-center gap-2">
             {busy && <span className="text-xs text-muted-foreground">Saving…</span>}
@@ -248,7 +248,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
 
       <Modal
         open={modalOpen}
-        title="Create vendor"
+        title="New sponsor"
         onClose={() => {
           if (!createBusy) {
             setModalOpen(false);
@@ -259,7 +259,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
         <VendorForm
           busy={createBusy}
           serverError={createError}
-          submitLabel="Create vendor"
+          submitLabel="Create sponsor"
           onSubmit={(p) => void handleCreate(p)}
           onCancel={() => {
             setModalOpen(false);

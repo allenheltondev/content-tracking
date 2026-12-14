@@ -42,7 +42,7 @@ export default function VendorEdit(): ReactElement {
   if (loadError) {
     return (
       <section className="space-y-2">
-        <h1 className="text-2xl font-semibold">Vendor not found</h1>
+        <h1 className="text-2xl font-semibold">Sponsor not found</h1>
         <p className="form-error">{loadError}</p>
         <Link to="/vendors" className="btn-link">
           Back to vendors
@@ -54,7 +54,7 @@ export default function VendorEdit(): ReactElement {
   if (!vendor) {
     return (
       <section>
-        <h1 className="text-2xl font-semibold">Edit vendor</h1>
+        <h1 className="text-2xl font-semibold">Edit sponsor</h1>
         <p className="text-muted-foreground">Loading...</p>
       </section>
     );

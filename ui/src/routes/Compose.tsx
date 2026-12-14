@@ -138,10 +138,10 @@ export default function Compose(): ReactElement {
   return (
     <section className="space-y-6 max-w-3xl">
       <header>
-        <h1 className="text-2xl font-semibold text-foreground">Compose in your voice</h1>
+        <h1 className="text-2xl font-semibold text-foreground">Compose</h1>
         <p className="text-sm text-muted-foreground">
-          Draft a post that sounds like you. It learns from your saved posts per platform — tweak
-          and save the drafts you like to make it better over time.
+          Draft a post that sounds like you. It learns from your saved posts per platform. Save the
+          drafts you like and it gets closer over time.
         </p>
       </header>
 

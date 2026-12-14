@@ -94,10 +94,10 @@ export default function VendorSelect({
             {v.name}
           </option>
         ))}
-        <option value={CREATE_SENTINEL}>+ Create new vendor…</option>
+        <option value={CREATE_SENTINEL}>+ New sponsor…</option>
       </select>
       {loadError && (
-        <p className="text-xs text-error-600 mt-1">Could not load vendors: {loadError}</p>
+        <p className="text-xs text-error-600 mt-1">Could not load sponsors: {loadError}</p>
       )}
     </div>
   );

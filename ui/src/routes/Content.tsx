@@ -1,12 +1,15 @@
 import type { FormEvent, ReactElement } from 'react';
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
+import { listAllCampaigns } from '../api/campaigns';
 import { createContent, listContent } from '../api/content';
+import PageHeader from '../components/PageHeader';
+import { CONTENT_STATUS_LABEL, contentStage, contentTypeLabel } from '../lib/content';
 import { parseList, slugify } from '../lib/text';
-import { formatDate } from '../lib/format';
 import type {
+  Campaign,
   ContentSource,
   ContentStatus,
   ContentSummary,
@@ -24,8 +27,21 @@ type StatusFilter = ContentStatus | 'all';
 export default function Content(): ReactElement {
   const apiFetch = useApiFetch();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [adding, setAdding] = useState(false);
+  // "New content" links elsewhere in the app land here with ?new=1.
+  const adding = searchParams.get('new') === '1';
+  const setAdding = (open: boolean): void => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (open) next.set('new', '1');
+        else next.delete('new');
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
@@ -48,20 +64,29 @@ export default function Content(): ReactElement {
   const loading = query.isPending || query.isFetchingNextPage;
   const error = query.error ? (query.error as Error).message : null;
 
+  // Best-effort, only to name the campaign behind a sponsored piece.
+  const campaignsQuery = useQuery({
+    queryKey: ['campaigns'],
+    queryFn: () => listAllCampaigns(apiFetch).catch(() => ({ campaigns: [] as Campaign[] })),
+  });
+  const campaignNames = useMemo(
+    () => new Map((campaignsQuery.data?.campaigns ?? []).map((c) => [c.campaign_id, c.name])),
+    [campaignsQuery.data],
+  );
+
+  const filtered = typeFilter !== 'all' || sourceFilter !== 'all' || statusFilter !== 'all';
+
   return (
     <section className="space-y-6">
-      <header className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-semibold text-foreground">Content</h1>
-          <p className="text-sm text-muted-foreground">
-            Your unified content catalog — blogs, social, and video. Each piece is embedded for Ask
-            and feeds your content voice. Create one with “Add content” below.
-          </p>
-        </div>
-        <button type="button" className="btn btn-primary" onClick={() => setAdding((v) => !v)}>
-          {adding ? 'Close' : 'Add content'}
-        </button>
-      </header>
+      <PageHeader
+        title="Content"
+        description="Every blog post, social post and video you publish, sponsored or your own."
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(!adding)}>
+            {adding ? 'Close' : 'New content'}
+          </button>
+        }
+      />
 
       {adding && (
         <AddContentForm
@@ -73,46 +98,47 @@ export default function Content(): ReactElement {
         />
       )}
 
-      <div className="flex items-center gap-3 flex-wrap">
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">Type</span>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Status">
+          {(['all', ...CONTENT_STATUSES] as StatusFilter[]).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setStatusFilter(s)}
+              aria-pressed={statusFilter === s}
+              className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                statusFilter === s
+                  ? 'bg-primary-100 text-primary-700'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              {s === 'all' ? 'All' : CONTENT_STATUS_LABEL[s]}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
           <select
             className="input w-auto py-1.5"
+            aria-label="Type"
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
           >
-            <option value="all">All</option>
+            <option value="all">All types</option>
             {CONTENT_TYPES.map((t) => (
-              <option key={t} value={t}>{t}</option>
+              <option key={t} value={t}>{contentTypeLabel(t)}s</option>
             ))}
           </select>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">Source</span>
           <select
             className="input w-auto py-1.5"
+            aria-label="Sponsorship"
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
           >
-            <option value="all">All</option>
-            {CONTENT_SOURCES.map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
+            <option value="all">Sponsored and own</option>
+            <option value="sponsored">Sponsored</option>
+            <option value="owned">My own</option>
           </select>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">Status</span>
-          <select
-            className="input w-auto py-1.5"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-          >
-            <option value="all">All</option>
-            {CONTENT_STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        </label>
+        </div>
       </div>
 
       {error && <p className="form-error">Could not load content: {error}</p>}
@@ -121,50 +147,40 @@ export default function Content(): ReactElement {
         <p className="text-muted-foreground">Loading…</p>
       ) : content.length === 0 ? (
         <div className="card card-body text-center text-muted-foreground py-10">
-          <p className="text-foreground font-medium">No content yet</p>
-          <p className="text-sm mt-1">
-            Use “Add content” above to create your first piece. Once it’s here it’s vectorized
-            automatically for Ask and the content voice.
+          <p className="text-foreground font-medium">
+            {filtered ? 'Nothing matches these filters' : 'No content yet'}
           </p>
+          {!filtered && <p className="text-sm mt-1">Add your first piece with New content.</p>}
         </div>
       ) : (
         <>
-          <ul className="space-y-2">
-            {content.map((c) => (
-              <li key={c.content_id}>
-                <Link
-                  to={`/content/${c.content_id}`}
-                  className="card card-body block hover:bg-muted transition-colors"
-                >
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="font-medium text-foreground truncate">{c.title}</span>
-                    <span className="text-xs text-muted-foreground shrink-0">{formatDate(c.created_at)}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 mt-1">
-                    {c.type && (
-                      <span className="px-2 py-0.5 rounded-full text-xs bg-primary-100 text-primary-700">{c.type}</span>
-                    )}
-                    {c.status && (
-                      <span className="px-2 py-0.5 rounded-full text-xs bg-muted text-muted-foreground">{c.status}</span>
-                    )}
-                    {c.source && (
-                      <span className="px-2 py-0.5 rounded-full text-xs bg-muted text-muted-foreground">{c.source}</span>
-                    )}
-                    {c.campaign_id && <span className="tag-chip">Campaign linked</span>}
-                  </div>
-                  {c.description && (
-                    <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{c.description}</p>
-                  )}
-                  {c.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-2">
-                      {c.tags.slice(0, 6).map((t) => (
-                        <span key={t} className="px-2 py-0.5 rounded-full text-xs bg-muted text-muted-foreground">{t}</span>
-                      ))}
+          <ul className="card divide-y divide-border">
+            {content.map((c) => {
+              const stage = contentStage(c);
+              const campaignName = c.campaign_id ? campaignNames.get(c.campaign_id) : undefined;
+              return (
+                <li key={c.content_id}>
+                  <Link
+                    to={`/content/${c.content_id}`}
+                    className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-foreground truncate block">{c.title}</span>
+                      <span className="text-xs text-muted-foreground truncate block">
+                        {[
+                          contentTypeLabel(c.type),
+                          stage.when,
+                          c.campaign_id ? `Sponsored${campaignName ? `: ${campaignName}` : ''}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
                     </div>
-                  )}
-                </Link>
-              </li>
-            ))}
+                    <span className={`status-pill shrink-0 ${stage.className}`}>{stage.label}</span>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
 
           {query.hasNextPage && (
@@ -243,7 +259,7 @@ function AddContentForm({
           <span className="field-label">Type</span>
           <select className="input" value={type} onChange={(e) => setType(e.target.value as ContentType)} disabled={busy}>
             {CONTENT_TYPES.map((t) => (
-              <option key={t} value={t}>{t}</option>
+              <option key={t} value={t}>{contentTypeLabel(t)}</option>
             ))}
           </select>
         </label>
@@ -251,7 +267,7 @@ function AddContentForm({
           <span className="field-label">Source</span>
           <select className="input" value={source} onChange={(e) => setSource(e.target.value as ContentSource)} disabled={busy}>
             {CONTENT_SOURCES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{s === 'owned' ? 'My own' : 'Sponsored'}</option>
             ))}
           </select>
         </label>
@@ -259,7 +275,7 @@ function AddContentForm({
           <span className="field-label">Status</span>
           <select className="input" value={status} onChange={(e) => setStatus(e.target.value as ContentStatus)} disabled={busy}>
             {CONTENT_STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{CONTENT_STATUS_LABEL[s]}</option>
             ))}
           </select>
         </label>
@@ -307,7 +323,7 @@ function AddContentForm({
         </label>
       </div>
       <p className="text-xs text-muted-foreground">
-        Creating an unsponsored piece. Add a sponsorship (campaign) later from the content’s page.
+        To tie this piece to a campaign, link it from the piece’s page after saving.
       </p>
       {error && <p className="form-error">{error}</p>}
       <button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || !content.trim()}>
