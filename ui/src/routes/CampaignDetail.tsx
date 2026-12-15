@@ -24,6 +24,7 @@ import ClicksChart from '../components/ClicksChart';
 import RegisterSocialPostForm from '../components/RegisterSocialPostForm';
 import RegisterContentPostForm from '../components/RegisterContentPostForm';
 import CampaignBriefSection from '../components/CampaignBriefSection';
+import TabButton from '../components/TabButton';
 import CampaignDraftTab from '../components/CampaignDraftTab';
 import ConfirmModal from '../components/ConfirmModal';
 import CampaignReportsTab from '../components/CampaignReportsTab';
@@ -47,25 +48,26 @@ import { ExecutiveSummary } from './campaign-detail/ExecutiveSummary';
 import { campaignNextStep, type CampaignTab } from '../lib/campaignNextStep';
 import { truncate } from '../lib/format';
 
-const CAMPAIGN_TABS: readonly CampaignTab[] = ['overview', 'brief', 'draft', 'posts', 'results'];
+const CAMPAIGN_TABS: readonly CampaignTab[] = ['deal', 'brief', 'draft', 'promotion', 'results'];
 
 const TAB_LABELS: Record<CampaignTab, string> = {
-  overview: 'Overview',
+  deal: 'Deal',
   brief: 'Brief',
-  draft: 'Draft',
-  posts: 'Posts',
+  draft: 'Draft doc',
+  promotion: 'Promotion',
   results: 'Results',
 };
 
 // Older links used the previous section names.
 const TAB_ALIASES: Record<string, CampaignTab> = {
-  promotion: 'posts',
+  overview: 'deal',
+  posts: 'promotion',
   analytics: 'results',
   reports: 'results',
 };
 
 // The campaign workspace. The sections follow the order of the work: the
-// deal (Overview), the Brief, the Draft, the Posts that went live, and the
+// Deal, the Brief, the Draft doc, the Promotion that went live, and the
 // Results with the sponsor report.
 export default function CampaignDetail(): ReactElement {
   const { campaignId } = useParams<{ campaignId: string }>();
@@ -75,12 +77,12 @@ export default function CampaignDetail(): ReactElement {
 
   // The active tab is driven by ?tab= so a tab is deep-linkable and shareable
   // and survives reloads / back-forward. Unknown or missing values fall back
-  // to overview. Switching tabs rewrites the param in place (replace, so tab
+  // to deal. Switching tabs rewrites the param in place (replace, so tab
   // clicks don't pile up history entries).
   const tabParam = searchParams.get('tab') ?? '';
   const activeTab: CampaignTab = CAMPAIGN_TABS.includes(tabParam as CampaignTab)
     ? (tabParam as CampaignTab)
-    : (TAB_ALIASES[tabParam] ?? 'overview');
+    : (TAB_ALIASES[tabParam] ?? 'deal');
   const selectTab = useCallback(
     (tab: CampaignTab): void => {
       setSearchParams(
@@ -158,7 +160,7 @@ export default function CampaignDetail(): ReactElement {
   //
   // The server adopts a "main" role link's destination URL as the
   // campaign's blog_url when blog_url is unset, so mirror that here so
-  // the Overview tab updates without a refetch.
+  // the Deal tab updates without a refetch.
   const appendLinkAndRefresh = useCallback(
     (link: CampaignLink): void => {
       if (!campaignId) return;
@@ -354,7 +356,7 @@ export default function CampaignDetail(): ReactElement {
         ))}
       </nav>
 
-      {activeTab === 'overview' && (
+      {activeTab === 'deal' && (
         <div className="space-y-8">
           <ExecutiveSummary
             campaign={campaign}
@@ -391,7 +393,7 @@ export default function CampaignDetail(): ReactElement {
         </div>
       )}
 
-      {activeTab === 'posts' && (
+      {activeTab === 'promotion' && (
         <>
           <section className="space-y-3">
             <h2 className="text-lg font-semibold text-foreground">Deliverable</h2>
@@ -734,31 +736,6 @@ export default function CampaignDetail(): ReactElement {
         </ConfirmModal>
       )}
     </section>
-  );
-}
-
-function TabButton({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={active ? 'page' : undefined}
-      className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
-        active
-          ? 'border-primary-600 text-primary-700'
-          : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-      }`}
-    >
-      {label}
-    </button>
   );
 }
 

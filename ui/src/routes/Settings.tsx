@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import TabButton from '../components/TabButton';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -74,7 +75,7 @@ export default function Settings(): ReactElement {
 
       <nav className="border-b border-border flex gap-1" aria-label="Settings sections">
         <TabButton
-          label="Integrations"
+          label="Site & analytics"
           active={activeTab === 'integrations'}
           onClick={() => selectTab('integrations')}
         />
@@ -100,31 +101,6 @@ export default function Settings(): ReactElement {
       {activeTab === 'extension' && <ExtensionTab />}
       {activeTab === 'api' && <ApiKeysTab />}
     </section>
-  );
-}
-
-function TabButton({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={active ? 'page' : undefined}
-      className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-        active
-          ? 'border-primary-600 text-primary-700'
-          : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-      }`}
-    >
-      {label}
-    </button>
   );
 }
 

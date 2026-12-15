@@ -27,8 +27,8 @@ describe('campaignNextStep', () => {
   it('walks a campaign from brief to draft to live URL to posts', () => {
     expect(campaignNextStep(bundle()).action).toEqual({ label: 'Add the brief', tab: 'brief' });
     expect(campaignNextStep(bundle({}, { brief: {} })).action).toEqual({ label: 'Add the draft', tab: 'draft' });
-    expect(campaignNextStep(bundle({}, { brief: {}, draft: {} })).action).toEqual({ label: 'Add the URL', tab: 'posts' });
-    expect(campaignNextStep(bundle({ blog_url: 'https://x.test/p' })).action).toEqual({ label: 'Add posts', tab: 'posts' });
+    expect(campaignNextStep(bundle({}, { brief: {}, draft: {} })).action).toEqual({ label: 'Add the URL', tab: 'promotion' });
+    expect(campaignNextStep(bundle({ blog_url: 'https://x.test/p' })).action).toEqual({ label: 'Add posts', tab: 'promotion' });
   });
 
   it('reads the video URL for a video campaign', () => {
@@ -48,9 +48,9 @@ describe('campaignNextStep', () => {
     const live = { blog_url: 'https://x.test/p', payout: unpaid };
     expect(campaignNextStep(bundle({ ...live, status: 'completed' }))).toEqual({
       text: 'Delivered. $500 is not marked paid.',
-      action: { label: 'Open payout', tab: 'overview' },
+      action: { label: 'Open payout', tab: 'deal' },
     });
-    expect(campaignNextStep(bundle({ ...live, status: 'monitoring' }, { social_posts: [{}] })).action?.tab).toBe('overview');
+    expect(campaignNextStep(bundle({ ...live, status: 'monitoring' }, { social_posts: [{}] })).action?.tab).toBe('deal');
     expect(campaignNextStep(bundle({ status: 'completed', payout: { ...unpaid, paid: true } })).text).toBe('Delivered and paid.');
   });
 });

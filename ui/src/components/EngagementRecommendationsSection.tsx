@@ -4,7 +4,8 @@ import {
   generateEngagementRecommendation,
   getEngagementRecommendation,
 } from '../api/recommendations';
-import { ApiError, type ApiFetch } from '../auth/useApiFetch';
+import { ApiError, type ApiFetch } from '../auth/useApiFetch';
+
 import { formatTimestamp, truncate } from '../lib/format';
 import type {
   ContentPost,
@@ -40,7 +41,7 @@ export default function EngagementRecommendationsSection({
       </div>
       {posts.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Add a Medium or dev.to post on the Posts tab to get suggestions for promoting it.
+          Add a Medium or dev.to post on the Promotion tab to get suggestions for promoting it.
         </p>
       ) : (
         <div className="space-y-3">
