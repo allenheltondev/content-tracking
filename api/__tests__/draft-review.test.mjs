@@ -8,13 +8,29 @@ const owner = { campaignId: "C", owner: "T" };
 const guest = { campaignId: "C", token: "secret" };
 let row;
 let content;
+let beforeCommit;
 
 beforeEach(() => {
+  beforeCommit = null;
   row = { revision: 1, token: guest.token, expires: Date.now() + 60000, threads: [], posts: [] };
   content = { campaignId: "C", contentMarkdown: "one two one", updatedAt: "v1" };
   send.mockReset().mockImplementation(async ({ input }) => {
     if (input.TransactItems) {
-      row = input.TransactItems[0].Put.Item;
+      // Runs once, between a write's load and its commit.
+      if (beforeCommit) {
+        const interleaved = beforeCommit;
+        beforeCommit = null;
+        await interleaved();
+      }
+      const put = input.TransactItems[0].Put;
+      const values = put.ExpressionAttributeValues ?? {};
+      const sameRevision = !(":previous" in values) || row.revision === values[":previous"];
+      const sameAck = !put.ConditionExpression.includes("seenRevision")
+        || (":seen" in values ? row.seenRevision === values[":seen"] : row.seenRevision === undefined);
+      if (!sameRevision || !sameAck) {
+        throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException" });
+      }
+      row = put.Item;
       const update = input.TransactItems[2].Update;
       if (update) content.contentMarkdown = update.ExpressionAttributeValues[":body"];
       return {};
@@ -370,6 +386,44 @@ describe("feedback email", () => {
     });
     expect(sent()[0].Detail.html).toContain("&lt;b&gt;Sam&lt;/b&gt; approved a draft");
     expect(sent()[0].Detail.html).not.toContain("<b>Sam</b>");
+  });
+
+  test("a reviewer write that loaded before the creator opened the review keeps the acknowledgement and emails", async () => {
+    delete row.notifyEmail;
+    await feedback("comment");
+    expect(sent()).toHaveLength(0);
+    // The reviewer's next write has loaded the row. Before it commits, the
+    // creator opens the review: seen, and their address is stored.
+    const { drafts, revision } = await readReview(guest);
+    beforeCommit = () => seen({ ownerEmail: "creator@example.org" });
+    await changeReview(guest, {
+      revision, action: "approve", version: drafts[0].version, draftId: drafts[0].id, author: "Sam", email: "sam@example.org",
+    });
+    // The write landed without the reviewer resubmitting.
+    expect(row).toMatchObject({ revision: 3, reviewerRevision: 3, seenRevision: 2, notifyEmail: "creator@example.org" });
+    expect(await readReview(owner)).toMatchObject({ unseen: true });
+    // It is the first feedback since the creator looked, so it starts a round.
+    expect(sent().map(e => e.Detail)).toMatchObject([
+      { to: { email: "creator@example.org" }, subject: "Sam approved a draft on your campaign" },
+    ]);
+  });
+
+  test("a creator write that raced their own acknowledgement still lands", async () => {
+    const threadId = await feedback("comment");
+    beforeCommit = () => seen();
+    await changeReview(owner, { action: "reply", revision: 2, threadId, text: "Done." });
+    expect(row).toMatchObject({ revision: 3, waiting: 0, seenRevision: 2 });
+    expect(row).not.toHaveProperty("gsi1pk");
+  });
+
+  test("a real conflict is still a conflict, and is not retried", async () => {
+    await feedback("comment");
+    const { drafts, revision } = await readReview(guest);
+    beforeCommit = () => feedback("comment");
+    await expect(changeReview(guest, {
+      revision, action: "approve", version: drafts[0].version, draftId: drafts[0].id, author: "Sam", email: "sam@example.org",
+    })).rejects.toMatchObject({ statusCode: 409 });
+    expect(row.revision).toBe(3);
   });
 
   test("sends nothing without an address, when email is off, or for the creator's own writes", async () => {

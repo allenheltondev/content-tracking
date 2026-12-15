@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "ulid";
-import { acknowledgeReview, loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
+import { AcknowledgedMeanwhile, acknowledgeReview, loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
 import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSeen, validateSelection } from "../validation/draft-review.mjs";
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
@@ -208,7 +208,22 @@ export function feedbackEmail({ row, campaignName, contentId }) {
   };
 }
 
-export async function changeReview({ campaignId, owner, ownerEmail, token }, body) {
+// The creator opening the review acknowledges its feedback without touching
+// the revision. A write that loaded the row just before that would put a
+// stale acknowledgement back, so the save refuses it and the same request is
+// applied again here, on the row as it now stands. The caller never sees it,
+// and the email-round check then runs against the acknowledgement that
+// actually committed. A second loss is an ordinary conflict.
+export async function changeReview(access, body) {
+  try {
+    return await applyChange(access, body);
+  } catch (err) {
+    if (!(err instanceof AcknowledgedMeanwhile)) throw err;
+    return applyChange(access, body);
+  }
+}
+
+async function applyChange({ campaignId, owner, ownerEmail, token }, body) {
   const state = await loadReview(campaignId, owner, token);
   // Opening the review marks its feedback as seen. That is its own small
   // write outside the revision lock, so it cannot conflict with a reviewer

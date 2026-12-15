@@ -37,9 +37,9 @@ export async function listReviewsNeedingAttention(tenantId, { limit, exclusiveSt
 // index attributes go in the same write. The conditions make a late or
 // repeated acknowledgement a no-op and keep feedback newer than `seen` unseen.
 //
-// A reviewer write that loaded the row before this and commits after it puts
-// its own copy back, which undoes the acknowledgement. That write also raises
-// reviewerRevision, so the review is unseen again either way.
+// A write that loaded the row before this cannot put its stale copy back
+// over it: saveReview conditions on the acknowledgement it loaded, and
+// changeReview repeats the write on top of the new one.
 export async function acknowledgeReview({ tenantId, campaignId, contentId }, seen, notifyEmail) {
   const base = {
     TableName: TABLE_NAME,
@@ -90,17 +90,28 @@ export async function loadReview(campaignId, owner, token) {
     delete row.token;
     delete row.expires;
   }
-  return { row, content, tenantId, campaignId, contentId, campaignName: campaign.name };
+  // seenRevision as stored, before the service changes the row. saveReview
+  // conditions on it so an acknowledgement in between is not overwritten.
+  return { row, content, tenantId, campaignId, contentId, campaignName: campaign.name, seenAtLoad: row.seenRevision };
 }
 
-export async function saveReview({ row, tenantId, campaignId, contentId, content }, replacement) {
+// The write lost to nothing but an acknowledgement (acknowledgeReview), which
+// leaves the revision alone. The same request is safe to apply again on top.
+export class AcknowledgedMeanwhile extends ConflictError {}
+
+export async function saveReview({ row, tenantId, campaignId, contentId, content, seenAtLoad }, replacement) {
   const previous = row.revision++;
   row.updatedAt = new Date().toISOString();
+  // The Put replaces the whole row, so it also requires the acknowledgement
+  // it loaded: seenRevision and notifyEmail written since would be lost.
+  const acknowledged = seenAtLoad === undefined ? "attribute_not_exists(seenRevision)" : "seenRevision = :seen";
   const writes = [
     { Put: {
       TableName: TABLE_NAME, Item: row,
-      ConditionExpression: previous ? "revision = :previous" : "attribute_not_exists(sk)",
-      ...(previous && { ExpressionAttributeValues: { ":previous": previous } }),
+      ConditionExpression: previous ? `revision = :previous AND ${acknowledged}` : "attribute_not_exists(sk)",
+      ...(previous && { ExpressionAttributeValues: {
+        ":previous": previous, ...(seenAtLoad !== undefined && { ":seen": seenAtLoad }),
+      } }),
     } },
     { ConditionCheck: {
       TableName: TABLE_NAME, Key: campaignKey(campaignId),
@@ -124,6 +135,11 @@ export async function saveReview({ row, tenantId, campaignId, contentId, content
     await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
   } catch (err) {
     if (err.name !== "TransactionCanceledException") throw err;
-    throw new ConflictError("The draft or feedback changed. Refresh and try again.");
+    const message = "The draft or feedback changed. Refresh and try again.";
+    const current = previous ? await read(reviewKey(tenantId, campaignId, contentId)) : undefined;
+    if (current?.revision === previous && current.seenRevision !== seenAtLoad) {
+      throw new AcknowledgedMeanwhile(message);
+    }
+    throw new ConflictError(message);
   }
 }
