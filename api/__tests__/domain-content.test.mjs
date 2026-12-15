@@ -42,6 +42,14 @@ describe("domain/content", () => {
     jest.clearAllMocks();
   });
 
+  test("rejects a stale editor save with a version condition", async () => {
+    mockSend.mockRejectedValueOnce({ name: "ConditionalCheckFailedException" });
+    await expect(updateContent(TENANT, "C1", { contentMarkdown: "old", expectedUpdatedAt: "v1" }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(input(mockSend).ConditionExpression).toContain("#updatedAt = :expected");
+    expect(input(mockSend).ExpressionAttributeValues[":expected"]).toBe("v1");
+  });
+
   describe("key helpers", () => {
     test("scope every key under the tenant partition", () => {
       const pk = `TENANT#${TENANT}`;
@@ -245,7 +253,8 @@ describe("domain/content", () => {
       const updated = await detachCampaign(TENANT, "C1");
       expect(updated.campaignId).toBeUndefined();
 
-      // Content side cleared first (guarded only on existence).
+      expect(input(mockSend, 1).UpdateExpression).toContain("reviewEpoch = :epoch");
+      expect(input(mockSend, 1).ConditionExpression).toBe("#campaignId = :campaign");
       expect(input(mockSend, 1).Key).toEqual(contentKey(TENANT, "C1"));
       expect(input(mockSend, 1).UpdateExpression).toMatch(/REMOVE #campaignId/);
       // Campaign back-pointer cleared, guarded to the linked content. Only

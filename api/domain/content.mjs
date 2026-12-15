@@ -14,7 +14,6 @@ import {
   buildUpdateExpression,
   ddb,
   isConditionalCheckFailed,
-  mapConditionalFailure,
 } from "../services/ddb.mjs";
 import { ConflictError, NotFoundError } from "../services/errors.mjs";
 import { tenantPartition } from "./blog.mjs";
@@ -96,6 +95,7 @@ const PROTECTED_UPDATE_FIELDS = new Set([
   // campaign row, so it must never be written through the generic partial
   // update — it flows through attachCampaign / detachCampaign instead.
   "campaignId",
+  "reviewEpoch",
 ]);
 
 // ---------------------------------------------------------------------
@@ -502,26 +502,40 @@ function buildContentUpdateExpression(fields) {
   return buildUpdateExpression(fields, opts);
 }
 
-export async function updateContent(tenantId, contentId, fields) {
+function guardContentVersion(update, expected) {
+  if (expected !== undefined) {
+    update.ConditionExpression += " AND #updatedAt = :expected";
+    update.ExpressionAttributeValues[":expected"] = expected;
+  }
+  return update;
+}
+
+export async function updateContent(tenantId, contentId, { expectedUpdatedAt, ...fields }) {
   if (typeof fields.slug === "string") {
     const current = await findContent(tenantId, contentId, { consistent: true });
     if (!current) throw new NotFoundError("Content", contentId);
-    if (current.slug !== fields.slug) return renameContent(tenantId, current, fields);
+    if (current.slug !== fields.slug) return renameContent(tenantId, current, fields, expectedUpdatedAt);
   }
   // The slug only ever changes inside renameContent's transaction. An
   // unchanged slug echoed back by an edit form is left out of this write, so
   // it can't put the old slug back over a rename that commits in between.
   const { slug: _unchanged, ...rest } = fields;
-  return mapConditionalFailure("Content", contentId, async () => {
-    const result = await ddb.send(new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: contentKey(tenantId, contentId),
-      ...buildContentUpdateExpression(rest),
-      ConditionExpression: "attribute_exists(sk)",
-      ReturnValues: "ALL_NEW",
-    }));
-    return result.Attributes;
-  });
+  const update = guardContentVersion({
+    TableName: TABLE_NAME,
+    Key: contentKey(tenantId, contentId),
+    ...buildContentUpdateExpression(rest),
+    ConditionExpression: "attribute_exists(sk)",
+    ReturnValues: "ALL_NEW",
+  }, expectedUpdatedAt);
+  try {
+    return (await ddb.send(new UpdateCommand(update))).Attributes;
+  } catch (err) {
+    if (!isConditionalCheckFailed(err)) throw err;
+    if (expectedUpdatedAt !== undefined) {
+      throw new ConflictError("The content changed. Copy your edits and reload before saving.");
+    }
+    throw new NotFoundError("Content", contentId);
+  }
 }
 
 // An update that moves a piece to a new slug. The root update, the claim on
@@ -529,7 +543,7 @@ export async function updateContent(tenantId, contentId, fields) {
 // is never held by two pieces and never lost by a half-finished rename. The
 // root update is conditioned on the slug it was read with, so two renames of
 // one piece can't both release the same old slug.
-async function renameContent(tenantId, current, fields) {
+async function renameContent(tenantId, current, fields, expectedUpdatedAt) {
   const { contentId } = current;
   await assertSlugFree(tenantId, fields.slug, contentId);
 
@@ -552,6 +566,7 @@ async function renameContent(tenantId, current, fields) {
     },
     slugClaim(tenantId, fields.slug, contentId, new Date().toISOString()),
   ];
+  guardContentVersion(items[0].Update, expectedUpdatedAt);
   // Release the old slug only when this piece holds its row. Two pieces from
   // before slug rows existed can share a slug, and the row then belongs to
   // the other one.
@@ -675,7 +690,7 @@ export async function attachCampaign(tenantId, contentId, campaignId) {
 // The campaign itself survives — it just loses its content back-pointer.
 // Idempotent: a piece with no attached campaign is returned unchanged.
 //
-// The content side is cleared first and unconditionally (beyond existence):
+// The content side is cleared first, guarded by its current campaign:
 // clearing the sponsorship is the user-visible action and must succeed even
 // for a legacy link created before the back-pointer existed, where the
 // campaign row carries no `contentId`. The campaign back-pointer is then
@@ -690,11 +705,14 @@ export async function detachCampaign(tenantId, contentId) {
   await ddb.send(new UpdateCommand({
     TableName: TABLE_NAME,
     Key: contentKey(tenantId, contentId),
-    UpdateExpression: "REMOVE #campaignId SET #updatedAt = :now",
+    UpdateExpression: "REMOVE #campaignId SET #updatedAt = :now, reviewEpoch = :epoch",
     ExpressionAttributeNames: { "#campaignId": "campaignId", "#updatedAt": "updatedAt" },
-    ExpressionAttributeValues: { ":now": new Date().toISOString() },
-    ConditionExpression: "attribute_exists(sk)",
-  }));
+    ExpressionAttributeValues: { ":now": new Date().toISOString(), ":epoch": ulid(), ":campaign": campaignId },
+    ConditionExpression: "#campaignId = :campaign",
+  })).catch(err => {
+    if (isConditionalCheckFailed(err)) throw new ConflictError("Campaign changed. Refresh and try again.");
+    throw err;
+  });
 
   await clearCampaignBackPointer(campaignId, contentId);
 

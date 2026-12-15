@@ -48,7 +48,7 @@ beforeEach(() => {
     suggestions: [SUGGESTION],
     review: { id: 'r1', status: 'succeeded', summary: 'Looks solid.', lenses: { verdict: 'minor_revisions' }, createdAt: '', updatedAt: '' },
   });
-  (updateContent as ReturnType<typeof vi.fn>).mockResolvedValue({});
+  (updateContent as ReturnType<typeof vi.fn>).mockResolvedValue({ updated_at: 'v2' });
   (updateSuggestionStatus as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
 });
 
@@ -62,16 +62,16 @@ describe('ContentReview', () => {
 
   it('accepting applies the edit, persists the new body, records the decision, and notifies the parent', async () => {
     const onBodyChange = vi.fn();
-    render(<ContentReview contentId="C1" body={BODY} onBodyChange={onBodyChange} />);
+    render(<ContentReview contentId="C1" body={BODY} updatedAt="v1" onBodyChange={onBodyChange} />);
 
     await screen.findByText('Prefer a stronger word.');
     await userEvent.click(screen.getByRole('button', { name: /^accept$/i }));
 
     await waitFor(() => {
-      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { content_markdown: 'The swift brown fox.' });
+      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { expected_updated_at: 'v1', content_markdown: 'The swift brown fox.' });
     });
     expect(updateSuggestionStatus).toHaveBeenCalledWith(expect.anything(), 'C1', 's1', 'accepted');
-    expect(onBodyChange).toHaveBeenCalledWith('The swift brown fox.');
+    expect(onBodyChange).toHaveBeenCalledWith('The swift brown fox.', 'v2');
     // The applied suggestion leaves the list.
     await waitFor(() => expect(screen.queryByText('Prefer a stronger word.')).not.toBeInTheDocument());
   });
@@ -79,16 +79,16 @@ describe('ContentReview', () => {
   it('keeps the applied edit in sync even when recording the decision fails', async () => {
     (updateSuggestionStatus as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('500'));
     const onBodyChange = vi.fn();
-    render(<ContentReview contentId="C1" body={BODY} onBodyChange={onBodyChange} />);
+    render(<ContentReview contentId="C1" body={BODY} updatedAt="v1" onBodyChange={onBodyChange} />);
 
     await screen.findByText('Prefer a stronger word.');
     await userEvent.click(screen.getByRole('button', { name: /^accept$/i }));
 
     await waitFor(() => {
-      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { content_markdown: 'The swift brown fox.' });
+      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { expected_updated_at: 'v1', content_markdown: 'The swift brown fox.' });
     });
     // Body synced + suggestion dropped despite the failed status call.
-    expect(onBodyChange).toHaveBeenCalledWith('The swift brown fox.');
+    expect(onBodyChange).toHaveBeenCalledWith('The swift brown fox.', 'v2');
     await waitFor(() => expect(screen.queryByText('Prefer a stronger word.')).not.toBeInTheDocument());
   });
 
@@ -158,7 +158,7 @@ describe('ContentReview', () => {
 
   it('inline edit applies the edited replacement instead of the suggested text', async () => {
     const onBodyChange = vi.fn();
-    render(<ContentReview contentId="C1" body={BODY} onBodyChange={onBodyChange} />);
+    render(<ContentReview contentId="C1" body={BODY} updatedAt="v1" onBodyChange={onBodyChange} />);
 
     await screen.findByText('Prefer a stronger word.');
     await userEvent.click(screen.getByRole('button', { name: /^edit$/i }));
@@ -169,9 +169,9 @@ describe('ContentReview', () => {
     await userEvent.click(screen.getByRole('button', { name: /accept edit/i }));
 
     await waitFor(() => {
-      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { content_markdown: 'The nimble brown fox.' });
+      expect(updateContent).toHaveBeenCalledWith(expect.anything(), 'C1', { expected_updated_at: 'v1', content_markdown: 'The nimble brown fox.' });
     });
-    expect(onBodyChange).toHaveBeenCalledWith('The nimble brown fox.');
+    expect(onBodyChange).toHaveBeenCalledWith('The nimble brown fox.', 'v2');
   });
 
   it('undo restores the pre-accept body and re-inserts the suggestion', async () => {

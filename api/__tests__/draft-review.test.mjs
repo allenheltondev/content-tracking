@@ -15,6 +15,8 @@ beforeEach(() => {
   send.mockReset().mockImplementation(async ({ input }) => {
     if (input.TransactItems) {
       row = input.TransactItems[0].Put.Item;
+      const update = input.TransactItems[2].Update;
+      if (update) content.contentMarkdown = update.ExpressionAttributeValues[":body"];
       return {};
     }
     const key = input.Key.sk;
@@ -46,7 +48,7 @@ test("limits shared data and rejects missing, revoked, expired and foreign acces
   await expect(readReview({ ...guest, token })).rejects.toMatchObject({ statusCode: 404 });
 });
 
-test.each(["share", "revoke", "resolve", "post", "accept", "reject"])("guests cannot %s", async action => {
+test.each(["share", "revoke", "resolve", "post", "deletePost", "clearClosed", "accept", "reject"])("guests cannot %s", async action => {
   await expect(changeReview(guest, { revision: 1, action, owner: "T" })).rejects.toMatchObject({ statusCode: 400 });
 });
 
@@ -68,7 +70,7 @@ test("social suggestions update only the social draft", async () => {
 
 test("stale suggestions can only be rejected", async () => {
   const threadId = await feedback("suggest");
-  content.contentMarkdown += "!";
+  content.contentMarkdown = "one two changed one";
   await expect(changeReview(owner, { action: "accept", revision: 2, threadId })).rejects.toMatchObject({ statusCode: 409 });
   await changeReview(owner, { action: "reject", revision: 2, threadId });
   expect(row.threads[0].status).toBe("rejected");
@@ -111,4 +113,68 @@ test("approvals are distinct per reviewer, draft and version", async () => {
   content.contentMarkdown += " changed";
   await expect(approve(blog, "a@example.org")).rejects.toMatchObject({ statusCode: 409 });
   expect((await readReview(guest)).drafts.map(d => d.approvals.length)).toEqual([0, 1]);
+});
+
+test("accepts independent edits in sequence while keeping overlapping edits stale", async () => {
+  const last = await feedback("suggest");
+  const overlap = { ...row.threads[0], id: "overlap", start: 0, quote: "on" };
+  row.threads.push(overlap, { ...overlap, id: "first", quote: "one" });
+  await changeReview(owner, { action: "accept", revision: 2, threadId: "first" });
+  expect(row.threads[0].start).toBe(10);
+  await changeReview(owner, { action: "accept", revision: 3, threadId: last });
+  expect(content.contentMarkdown).toBe("three two three");
+  await expect(changeReview(owner, { action: "accept", revision: 4, threadId: "overlap" }))
+    .rejects.toMatchObject({ statusCode: 409 });
+});
+
+test.each([["one two one!", 8], ["prefix one", 7]])("anchors safe external edits in %s", async (body, start) => {
+  const threadId = await feedback("suggest");
+  content.contentMarkdown = body;
+  const { drafts, threads } = await readReview(owner);
+  expect(threads[0]).toMatchObject({ start, version: drafts[0].version });
+  await changeReview(owner, { action: "accept", revision: 2, threadId });
+  expect(content.contentMarkdown.slice(start)).toMatch(/^three/);
+});
+
+test("clearing closed threads restores capacity and retains open feedback", async () => {
+  await feedback("comment");
+  row.threads.push({ status: "resolved", messages: [{ text: "x".repeat(240000) }] });
+  await expect(feedback("comment")).rejects.toMatchObject({ statusCode: 400 });
+  await changeReview(owner, { action: "clearClosed", revision: 2 });
+  await feedback("comment");
+  expect(row.threads.map(t => t.status)).toEqual(["open", "open"]);
+});
+
+test("deleting a social draft removes only its feedback", async () => {
+  await changeReview(owner, { action: "post", revision: 1, title: "X", text: "one two one" });
+  await feedback("comment");
+  await feedback("comment", 1);
+  await changeReview(owner, { action: "deletePost", revision: 4, draftId: row.posts[0].id });
+  expect(row.posts).toEqual([]);
+  expect(row.threads.map(t => t.draftId)).toEqual(["P"]);
+});
+
+test("relinking a detached piece requires a fresh token", async () => {
+  content.reviewEpoch = "after-detach";
+  await expect(readReview(guest)).rejects.toMatchObject({ statusCode: 404 });
+  expect(await readReview(owner)).not.toHaveProperty("token");
+  await changeReview(owner, { revision: 1, action: "share" });
+  expect((await readReview({ ...guest, token: row.token })).revision).toBe(2);
+});
+
+test("public routes accept a case-insensitive token header only", async () => {
+  const { registerDraftReviewRoutes } = await import("../routes/draft-review.mjs");
+  const app = { get: jest.fn(), put: jest.fn() };
+  registerDraftReviewRoutes(app);
+  for (const method of ["get", "put"]) {
+    const [path, handler] = app[method].mock.calls[1];
+    expect(path).toBe("/public/reviews/:campaignId");
+    const params = { campaignId: "C", token: "secret" };
+    const event = { headers: {}, body: JSON.stringify({ action: "approve", revision: 1 }) };
+    await expect(handler({ event, params })).rejects.toMatchObject({ statusCode: 404 });
+    if (method === "get") {
+      event.headers["X-Review-Token"] = "secret";
+      await expect(handler({ event, params })).resolves.toMatchObject({ statusCode: 200 });
+    }
+  }
 });

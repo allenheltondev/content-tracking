@@ -50,9 +50,10 @@ const CONTENT_SOURCES: ContentSource[] = ['owned', 'sponsored'];
 // The page's sections, in the order the work happens: write the piece, put
 // it out, see how it did. Distribute is cross-posting, which only blog posts
 // have.
-type ContentTab = 'write' | 'distribute' | 'results';
+type ContentTab = 'review' | 'write' | 'distribute' | 'results';
 const TAB_LABELS: Record<ContentTab, string> = {
   write: 'Write',
+  review: 'Review',
   distribute: 'Distribute',
   results: 'Results',
 };
@@ -109,6 +110,7 @@ export default function ContentDetail(): ReactElement {
   if (!content) return <p className="text-muted-foreground">Not found.</p>;
 
   const tabs: ContentTab[] = content.type === 'blog' ? ['write', 'distribute', 'results'] : ['write', 'results'];
+  if (content.campaign_id) tabs.splice(1, 0, 'review');
   const tabParam = searchParams.get('tab') as ContentTab | null;
   const activeTab: ContentTab = tabParam && tabs.includes(tabParam) ? tabParam : 'write';
 
@@ -173,7 +175,6 @@ export default function ContentDetail(): ReactElement {
             />
 
             <ContentSponsorship content={content} onChanged={applyContent} />
-            {content.campaign_id && <DraftReview campaignId={content.campaign_id} />}
 
             <nav className="border-b border-border flex gap-1 overflow-x-auto" aria-label="Content sections">
               {tabs.map((tab) => (
@@ -181,6 +182,7 @@ export default function ContentDetail(): ReactElement {
               ))}
             </nav>
 
+            {activeTab === 'review' && content.campaign_id && <DraftReview campaignId={content.campaign_id} />}
             {activeTab === 'write' && (
               <>
                 {content.content_markdown ? (
@@ -195,9 +197,10 @@ export default function ContentDetail(): ReactElement {
                   <ContentReview
                     contentId={content.content_id}
                     body={content.content_markdown}
-                    onBodyChange={(b) => {
+                    updatedAt={content.updated_at ?? undefined}
+                    onBodyChange={(b, updatedAt) => {
                       queryClient.setQueryData<Content>(['content', contentId], (c) =>
-                        c ? { ...c, content_markdown: b } : c,
+                        c ? { ...c, content_markdown: b, updated_at: updatedAt } : c,
                       );
                     }}
                   />
@@ -245,6 +248,7 @@ function EditContentForm({
   const [tags, setTags] = useState(content.tags.join(', '));
   const [categories, setCategories] = useState(content.categories.join(', '));
   const [publishDate, setPublishDate] = useState(content.publish_date ?? '');
+  const [originalVersion] = useState(content.updated_at);
   const [markdown, setMarkdown] = useState(content.content_markdown ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -256,6 +260,7 @@ function EditContentForm({
     setError(null);
     try {
       const params: UpdateContentParams = {
+        expected_updated_at: originalVersion ?? undefined,
         title: title.trim(),
         slug: slug.trim(),
         type,

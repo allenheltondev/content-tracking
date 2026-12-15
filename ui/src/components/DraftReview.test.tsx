@@ -19,19 +19,18 @@ function show(token?: string) {
 it('submits the exact selection and typed name without showing owner controls', async () => {
   api.mockResolvedValue({ revision: 4, drafts: [draft], threads: [] });
   show('secret');
-  const article = await screen.findByText(draft.text);
+  fireEvent.click(await screen.findByText('Select text for feedback'));
+  const article = screen.getByLabelText('Select text in Article') as HTMLTextAreaElement;
   expect(screen.queryByText('Create review link')).toBeNull();
   fireEvent.change(screen.getByPlaceholderText('Your email'), { target: { value: 'sam@example.org' } });
   fireEvent.change(screen.getByPlaceholderText('Your name (optional)'), { target: { value: 'Sam' } });
-  const range = document.createRange();
-  range.setStart(article.firstChild!, 8);
-  range.setEnd(article.firstChild!, 11);
-  window.getSelection()!.removeAllRanges();
-  window.getSelection()!.addRange(range);
-  fireEvent.pointerUp(article);
+  article.focus();
+  article.setSelectionRange(8, 11);
+  fireEvent.keyUp(article, { key: 'ArrowLeft', shiftKey: true });
   fireEvent.change(screen.getByPlaceholderText('Your comment'), { target: { value: 'Why?' } });
   fireEvent.click(screen.getByText('Submit feedback'));
-  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C/secret', {
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C', {
+    headers: { 'X-Review-Token': 'secret' },
     method: 'PUT',
     body: { action: 'comment', text: 'Why?', author: 'Sam', email: 'sam@example.org', draftId: 'piece', version: 'v1', revision: 4, start: 8, quote: 'one' },
   }));
@@ -57,7 +56,8 @@ it('allows approval of just the social draft with email alone', async () => {
   expect(buttons[1]).toBeDisabled();
   fireEvent.change(screen.getByPlaceholderText('Your email'), { target: { value: 'a@example.org' } });
   fireEvent.click(buttons[1]);
-  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C/secret', {
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C', {
+    headers: { 'X-Review-Token': 'secret' },
     method: 'PUT',
     body: { action: 'approve', author: '', email: 'a@example.org', draftId: 'post', version: 'v2', revision: 6 },
   }));

@@ -24,7 +24,8 @@ interface Props {
   platform?: string;
   // Notifies the parent when accepting a suggestion rewrites the body, so the
   // detail view stays in sync with what was persisted.
-  onBodyChange?: (body: string) => void;
+  updatedAt?: string;
+  onBodyChange?: (body: string, updatedAt: string) => void;
 }
 
 const POLL_MS = 3000;
@@ -46,7 +47,7 @@ const LENS_LABELS: Record<string, string> = {
 // (applies the edit + persists), reject, or dismiss. Accepting recomputes the
 // remaining suggestions' offsets locally so the highlights stay correct between
 // saves; the server re-anchors its own copy off the content stream.
-export default function ContentReview({ contentId, body, platform, onBodyChange }: Props): ReactElement {
+export default function ContentReview({ contentId, body, platform, updatedAt, onBodyChange }: Props): ReactElement {
   const apiFetch = useApiFetch();
   const { getAccessToken } = useAuth();
 
@@ -54,7 +55,8 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [review, setReview] = useState<Review | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedId, setLoadedId] = useState<string>();
+  const loading = loadedId !== contentId;
   const [busy, setBusy] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -64,23 +66,29 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
 
   // Keep the working copy in step with the parent's body when it changes for a
   // reason other than an accept here (e.g. the author edited it directly).
-  useEffect(() => setWorkingBody(body), [body]);
+  const [previousBody, setPreviousBody] = useState(body);
+  if (body !== previousBody) {
+    setPreviousBody(body);
+    if (body !== workingBody) {
+      setWorkingBody(body);
+      setUndoStack([]);
+    }
+  }
 
-  const loadSuggestions = useCallback(async () => {
-    const res = await getSuggestions(apiFetch, contentId);
+  const applySuggestions = useCallback((res: Awaited<ReturnType<typeof getSuggestions>>) => {
     setSuggestions(res.suggestions);
     setReview(res.review);
     setActiveIndex(0);
-  }, [apiFetch, contentId]);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    loadSuggestions()
+    getSuggestions(apiFetch, contentId)
+      .then(res => { if (active) applySuggestions(res); })
       .catch((err) => { if (active) setError((err as Error).message); })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => { if (active) setLoadedId(contentId); });
     return () => { active = false; };
-  }, [loadSuggestions]);
+  }, [apiFetch, contentId, applySuggestions]);
 
   // Poll while a review is in flight, then refresh the suggestions once it lands.
   const reviewId = review?.id;
@@ -100,13 +108,14 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
           return;
         }
         if (r.status === 'succeeded') {
-          // Load the suggestions BEFORE stopping the poller. loadSuggestions
+          // Load the suggestions BEFORE stopping the poller. applySuggestions
           // flips inFlight false (it sets the succeeded review) only once it
           // succeeds, so a transient failure here just retries on the next tick
           // instead of stranding the UI on "No suggestions" for a review that
           // actually produced some.
-          await loadSuggestions();
+          const result = await getSuggestions(apiFetch, contentId);
           if (!active) return;
+          applySuggestions(result);
           if (pollRef.current) clearInterval(pollRef.current);
           return;
         }
@@ -119,7 +128,7 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
       active = false;
       if (pollRef.current) clearInterval(pollRef.current);
     };
-  }, [inFlight, reviewId, streaming, apiFetch, contentId, loadSuggestions]);
+  }, [inFlight, reviewId, streaming, apiFetch, contentId, applySuggestions]);
 
   // Live path: the Function URL creates + runs the review and streams progress
   // and the recorded suggestions. Falls back to the buffered start + poll path
@@ -205,7 +214,7 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
       const others = suggestions.filter((s) => s.id !== active.id);
       const { newContent, updatedSuggestions } = applySuggestion(workingBody, toApply, others);
       // Persist the rewritten body first so it's durable.
-      await updateContent(apiFetch, contentId, { content_markdown: newContent });
+      const saved = await updateContent(apiFetch, contentId, { expected_updated_at: updatedAt, content_markdown: newContent });
       // Record the pre-accept state for undo, then sync local + parent state
       // immediately on a successful save, BEFORE recording the decision — so if
       // the status call then fails, the editor still reflects the applied edit
@@ -214,7 +223,7 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
       // content-stream revalidation regardless.
       setUndoStack((stack) => [...stack, { body: workingBody, suggestions, activeIndex }].slice(-10));
       setWorkingBody(newContent);
-      onBodyChange?.(newContent);
+      onBodyChange?.(newContent, saved.updated_at);
       setSuggestions(updatedSuggestions);
       setActiveIndex((i) => clampActive(updatedSuggestions.length, i));
       await updateSuggestionStatus(apiFetch, contentId, active.id, 'accepted');
@@ -223,7 +232,7 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
     } finally {
       setBusy(false);
     }
-  }, [suggestions, activeIndex, workingBody, apiFetch, contentId, onBodyChange, clampActive]);
+  }, [suggestions, activeIndex, workingBody, apiFetch, contentId, updatedAt, onBodyChange, clampActive]);
 
   // Undo the last accepted edit: restore the pre-accept body + suggestion list
   // and persist the reverted body. NOTE: the undone suggestion was already
@@ -236,9 +245,9 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
     setBusy(true);
     setError(null);
     try {
-      await updateContent(apiFetch, contentId, { content_markdown: last.body });
+      const saved = await updateContent(apiFetch, contentId, { expected_updated_at: updatedAt, content_markdown: last.body });
       setWorkingBody(last.body);
-      onBodyChange?.(last.body);
+      onBodyChange?.(last.body, saved.updated_at);
       setSuggestions(last.suggestions);
       setActiveIndex(last.activeIndex);
       setUndoStack((stack) => stack.slice(0, -1));
@@ -247,7 +256,7 @@ export default function ContentReview({ contentId, body, platform, onBodyChange 
     } finally {
       setBusy(false);
     }
-  }, [undoStack, apiFetch, contentId, onBodyChange]);
+  }, [undoStack, apiFetch, contentId, updatedAt, onBodyChange]);
 
   const resolve = useCallback(
     async (decision: 'rejected' | 'dismissed') => {

@@ -1,40 +1,17 @@
 import { useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 
-interface Draft {
-  id: string;
-  title: string;
-  text: string;
-  version: string;
-  primary?: boolean;
-  approvals: { author: string; email?: string; at: string }[];
-}
-
-interface Thread {
-  id: string;
-  draftId: string;
-  version: string;
-  quote: string;
-  kind: 'comment' | 'suggest';
-  status: string;
-  messages: { author: string; email?: string; creator: boolean; text: string; at: string }[];
-}
-
-interface Review {
-  revision: number;
-  drafts: Draft[];
-  threads: Thread[];
-  token?: string;
-  expires?: number;
-}
+import { draftReviewApi, type Draft, type Thread } from '../api/draftReview';
+import Markdown from './MarkdownLazy';
 
 type Send = (action: string, fields?: Record<string, unknown>) => Promise<boolean>;
 
 export function SharedReview() {
-  const { campaignId, token } = useParams();
-  if (!campaignId || !token) return null;
+  const { campaignId } = useParams();
+  const token = useLocation().hash.slice(1);
+  if (!campaignId || !token) return <p role="alert">Invalid review link.</p>;
   return (
     <main className="max-w-3xl mx-auto p-4 sm:py-12">
       <DraftReview campaignId={campaignId} token={token} />
@@ -50,12 +27,10 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
   const [author, setAuthor] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const path = token
-    ? `/public/reviews/${encodeURIComponent(campaignId)}/${encodeURIComponent(token)}`
-    : `/campaigns/${campaignId}/review`;
+  const reviewApi = draftReviewApi(api, campaignId, token);
   const query = useQuery({
-    queryKey: ['draft-review', path],
-    queryFn: () => api<Review>(path),
+    queryKey: ['draft-review', campaignId, token],
+    queryFn: reviewApi.get,
     retry: false,
     gcTime: token ? 0 : undefined,
     refetchOnWindowFocus: true,
@@ -68,7 +43,7 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
     setBusy(true);
     setError('');
     try {
-      await api(path, { method: 'PUT', body: { action, author, email, revision: review.revision, ...fields } });
+      await reviewApi.change({ action, author, email, revision: review.revision, ...fields });
       await query.refetch();
       if (action === 'accept') await client.invalidateQueries({ queryKey: ['content', review.drafts[0].id] });
       return true;
@@ -80,7 +55,7 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
     }
   };
   const open = review.threads.filter(t => t.status === 'open').length;
-  const link = `${location.origin}/review/${campaignId}/${review.token}`;
+  const link = `${location.origin}/review/${campaignId}#${review.token}`;
   return (
     <fieldset disabled={busy} className="card card-body min-w-0 space-y-5 mb-6">
       <header className="flex items-center justify-between gap-3">
@@ -112,6 +87,11 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
           ) : <button className="btn btn-primary" onClick={() => void send('share')}>Create review link</button>}
         </div>
       )}
+      {!token && review.threads.length > open && (
+        <button className="btn-link" onClick={() => {
+          if (window.confirm('Permanently delete all resolved, accepted and rejected threads?')) void send('clearClosed');
+        }}>Clear closed threads ({review.threads.length - open})</button>
+      )}
       {review.drafts.map(draft => (
         <section key={draft.id} className="space-y-4 border-t pt-5">
           <h3 className="font-semibold">{draft.title || 'Untitled draft'}</h3>
@@ -133,7 +113,7 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
               a.email ? `${a.author} (${a.email})` : a.author).join(', ') : 'Awaiting approval'}</span>
           </div>
           {review.threads.filter(t => t.draftId === draft.id).map(thread => (
-            <Discussion key={thread.id} thread={thread} stale={thread.version !== draft.version}
+            <Discussion key={thread.id} thread={thread} stale={!!thread.overlap || thread.version !== draft.version}
               owner={!token} ready={!token || ready} send={send} />
           ))}
         </section>
@@ -158,6 +138,13 @@ function SocialForm({ draft, send }: { draft?: Draft; send: Send }) {
         <textarea className="input" name="text" aria-label="Social draft" rows={5} defaultValue={draft?.text} required maxLength={10000} />
         <button className="btn btn-primary">Save social draft</button>
       </form>
+      {draft && (
+        <button className="btn-link text-destructive" onClick={() => {
+          if (window.confirm('Permanently delete this social draft and its feedback?')) {
+            void send('deletePost', { draftId: draft.id });
+          }
+        }}>Delete social draft</button>
+      )}
     </details>
   );
 }
@@ -166,18 +153,31 @@ function SelectionForm({ draft, send, ready }: { draft: Draft; send: Send; ready
   const [span, setSpan] = useState<{ start: number; quote: string }>();
   const [text, setText] = useState('');
   const [suggest, setSuggest] = useState(false);
+  const [preview, setPreview] = useState(!!draft.primary);
   return (
     <>
-      <div className="whitespace-pre-wrap break-words leading-7 select-text" onPointerUp={e => {
-        const selection = window.getSelection();
-        if (!selection?.rangeCount || selection.isCollapsed) return;
-        const range = selection.getRangeAt(0);
-        if (!e.currentTarget.contains(range.commonAncestorContainer)) return;
-        const prefix = range.cloneRange();
-        prefix.selectNodeContents(e.currentTarget);
-        prefix.setEnd(range.startContainer, range.startOffset);
-        setSpan({ start: prefix.toString().length, quote: range.toString() });
-      }}>{draft.text}</div>
+      {draft.primary && draft.text && (
+        <button className="btn-link" onClick={() => setPreview(!preview)}>
+          {preview ? 'Select text for feedback' : 'Show formatted preview'}
+        </button>
+      )}
+      {draft.text && (preview ? <Markdown>{draft.text}</Markdown> : (
+        <textarea readOnly aria-label={`Select text in ${draft.title}`} className="input leading-7"
+          rows={draft.primary ? 16 : 5} value={draft.text} onSelect={e => {
+            const { selectionStart, selectionEnd } = e.currentTarget;
+            if (selectionStart === selectionEnd) return;
+            // Textarea offsets count CRLF as a single newline. Keep API offsets in the original text.
+            const offset = (index: number) => {
+              let raw = index;
+              for (let i = 0; i < raw; i++) {
+                if (draft.text[i] === '\r' && draft.text[i + 1] === '\n') raw++;
+              }
+              return raw;
+            };
+            const start = offset(selectionStart);
+            setSpan({ start, quote: draft.text.slice(start, offset(selectionEnd)) });
+          }} />
+      ))}
       {!draft.text && <p>No draft text yet.</p>}
       {span && (
         <form className="space-y-3 rounded-lg bg-muted p-4" onSubmit={async e => {

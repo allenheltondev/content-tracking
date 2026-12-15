@@ -26,7 +26,7 @@ import Settings from './routes/Settings';
 import RouteError, { NotFound } from './routes/RouteError';
 
 export const router = createBrowserRouter([
-  { path: "/review/:campaignId/:token", element: <SharedReview /> },
+  { path: "/review/:campaignId", element: <SharedReview /> },
   {
     path: '/signin',
     element: <SignIn />,

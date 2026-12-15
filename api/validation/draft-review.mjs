@@ -9,7 +9,7 @@ export function reviewText(value, max = 4000, allowEmpty = false) {
 
 export function validateAction(body, owner, revision) {
   const actions = owner
-    ? ["share", "revoke", "post", "reply", "resolve", "accept", "reject"]
+    ? ["share", "revoke", "clearClosed", "deletePost", "post", "reply", "resolve", "accept", "reject"]
     : ["comment", "suggest", "reply", "approve"];
   if (!actions.includes(body?.action)) throw new BadRequestError("Invalid review action.");
   if (body.revision !== revision) throw new ConflictError("Feedback changed. Refresh and try again.");

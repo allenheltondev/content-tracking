@@ -75,7 +75,7 @@ export default function Compose(): ReactElement {
   // The content record this draft was saved to, and the text it holds. The
   // record stays the draft's record through later edits; comparing the text
   // says whether those edits still need saving.
-  const [saved, setSaved] = useState<{ id: string; title: string; post: string } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; updatedAt: string; title: string; post: string } | null>(null);
 
   const effectiveFormat = formatFor(platform, format);
   const trimmed = topic.trim();
@@ -164,15 +164,15 @@ export default function Compose(): ReactElement {
     setError(null);
     try {
       if (saved) {
-        await updateContent(apiFetch, saved.id, { title, content_markdown: sent.post });
-        setSaved({ id: saved.id, ...sent });
+        const updated = await updateContent(apiFetch, saved.id, { expected_updated_at: saved.updatedAt, title, content_markdown: sent.post });
+        setSaved({ id: saved.id, updatedAt: updated.updated_at, ...sent });
       } else {
         const created = await startDraft(apiFetch, {
           type: draftFormat === 'blog' ? 'blog' : 'social',
           title,
           body: sent.post,
         });
-        setSaved({ id: created.content_id, ...sent });
+        setSaved({ id: created.content_id, updatedAt: created.updated_at, ...sent });
       }
       void queryClient.invalidateQueries({ queryKey: ['content'] });
     } catch (err) {

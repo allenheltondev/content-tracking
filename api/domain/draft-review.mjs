@@ -26,6 +26,13 @@ export async function loadReview(campaignId, owner, token) {
   if (!owner && (!token || row.token !== token || row.expires <= Date.now())) throw missing;
   const content = await findContent(tenantId, contentId, { consistent: true });
   if (content?.campaignId !== campaignId) throw missing;
+  // Detachment rotates the epoch on the content in the same write that
+  // removes the campaign. Even reattaching the same pair cannot restore access.
+  if ((row.linkEpoch ?? null) !== (content.reviewEpoch ?? null)) {
+    if (!owner) throw missing;
+    delete row.token;
+    delete row.expires;
+  }
   return { row, content, tenantId, campaignId, contentId };
 }
 

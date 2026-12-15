@@ -14,7 +14,7 @@ import { ApiError, BadRequestError } from "./errors.mjs";
 // for local invocations where the env var isn't populated.
 const CORS_HEADERS = {
   "access-control-allow-origin": process.env.CORS_ALLOWED_ORIGIN || "*",
-  "access-control-allow-headers": "authorization,content-type,idempotency-key",
+  "access-control-allow-headers": "authorization,content-type,idempotency-key,x-review-token",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 };
 

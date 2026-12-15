@@ -5,17 +5,53 @@ import { reviewerIdentity, reviewText, validateAction, validateSelection } from 
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
 
+function versionOf(title, text) {
+  return createHash("sha256").update(JSON.stringify([title, text])).digest("hex");
+}
+
+// For out-of-band saves we know only the original selection. Never guess
+// between duplicate matches or revive a known overlap with an accepted edit.
+function reanchor(threads, items) {
+  const byId = new Map(items.map(d => [d.id, d]));
+  for (const thread of threads) {
+    const draft = byId.get(thread.draftId);
+    if (thread.status !== "open" || !draft || thread.overlap || thread.version === draft.version) continue;
+    if (!draft.text.startsWith(thread.quote, thread.start)) {
+      const start = draft.text.indexOf(thread.quote);
+      if (start < 0 || start !== draft.text.lastIndexOf(thread.quote)) continue;
+      thread.start = start;
+    }
+    thread.version = draft.version;
+  }
+}
+
+function shiftThreads(threads, accepted, draft, next) {
+  const end = accepted.start + accepted.quote.length;
+  const version = versionOf(draft.title, next);
+  for (const thread of threads) {
+    if (thread.status !== "open" || thread.draftId !== draft.id || thread.version !== draft.version || thread.overlap) continue;
+    if (thread.start >= end) thread.start += next.length - draft.text.length;
+    else if (thread.start + thread.quote.length > accepted.start) {
+      thread.overlap = true;
+      continue;
+    }
+    thread.version = version;
+  }
+}
+
 function drafts({ row, content, contentId }) {
   return [
     { id: contentId, title: content.title, text: content.contentMarkdown ?? "", primary: true },
     ...row.posts,
   ].map(draft => ({
-    ...draft, version: createHash("sha256").update(JSON.stringify([draft.title, draft.text])).digest("hex"),
+    ...draft, version: versionOf(draft.title, draft.text),
   }));
 }
 
 export async function readReview({ campaignId, owner, token }) {
   const state = await loadReview(campaignId, owner, token);
+  const items = drafts(state);
+  reanchor(state.row.threads, items);
   function identityForViewer({ email, ...entry }) {
     return owner && email ? { ...entry, email } : entry;
   }
@@ -23,7 +59,7 @@ export async function readReview({ campaignId, owner, token }) {
   return {
     revision,
     threads: threads.map(thread => ({ ...thread, messages: thread.messages.map(identityForViewer) })),
-    drafts: drafts(state).map(draft => ({
+    drafts: items.map(draft => ({
       ...draft,
       approvals: (state.row.approvals ?? [])
         .filter(a => a.draftId === draft.id && a.version === draft.version)
@@ -38,6 +74,7 @@ export function applyFeedback(state, body, owner) {
   validateAction(body, owner, row.revision);
   const { action } = body;
   if (action === "share") {
+    row.linkEpoch = state.content.reviewEpoch ?? null;
     row.token = randomBytes(24).toString("hex");
     row.expires = Date.now() + 30 * 86400000;
     return;
@@ -47,6 +84,17 @@ export function applyFeedback(state, body, owner) {
     delete row.expires;
     return;
   }
+  if (action === "clearClosed") {
+    row.threads = row.threads.filter(t => t.status === "open");
+    return;
+  }
+  if (action === "deletePost") {
+    if (!row.posts.some(p => p.id === body.draftId)) throw new BadRequestError("Unknown social draft.");
+    row.posts = row.posts.filter(p => p.id !== body.draftId);
+    row.threads = row.threads.filter(t => t.draftId !== body.draftId);
+    row.approvals = (row.approvals ?? []).filter(a => a.draftId !== body.draftId);
+    return;
+  }
   if (action === "post") {
     const post = { title: reviewText(body.title, 100), text: reviewText(body.text, 10000) };
     if (!body.draftId) row.posts.push({ ...post, id: ulid() });
@@ -54,6 +102,7 @@ export function applyFeedback(state, body, owner) {
       const current = row.posts.find(p => p.id === body.draftId);
       if (!current) throw new BadRequestError("Unknown social draft.");
       Object.assign(current, post);
+      reanchor(row.threads, drafts(state));
     }
     return;
   }
@@ -64,6 +113,7 @@ export function applyFeedback(state, body, owner) {
     at: new Date().toISOString(),
   });
   const items = drafts(state);
+  reanchor(row.threads, items);
   if (action === "approve") {
     const draft = items.find(d => d.id === body.draftId);
     if (!draft?.text.trim() || draft.version !== body.version) {
@@ -95,9 +145,11 @@ export function applyFeedback(state, body, owner) {
     return;
   }
   const draft = items.find(d => d.id === thread.draftId);
+  if (thread.overlap) throw new ConflictError("This selection overlaps an accepted edit.");
   const { start, quote } = validateSelection(thread, draft);
   const next = draft.text.slice(0, start) + thread.messages[0].text + draft.text.slice(start + quote.length);
   thread.status = "accepted";
+  shiftThreads(row.threads, thread, draft, next);
   if (draft.primary) return validateContentUpdate({ content_markdown: next }).contentMarkdown;
   row.posts.find(p => p.id === draft.id).text = reviewText(next, 10000);
 }
@@ -105,10 +157,13 @@ export function applyFeedback(state, body, owner) {
 export async function changeReview({ campaignId, owner, token }, body) {
   const state = await loadReview(campaignId, owner, token);
   const replacement = applyFeedback(state, body, owner);
+  if (replacement !== undefined) state.content.contentMarkdown = replacement;
+  const versions = new Map(drafts(state).map(d => [d.id, d.version]));
+  state.row.approvals = (state.row.approvals ?? []).filter(a => versions.get(a.draftId) === a.version);
   // Leave space for decisions and revocation even when public feedback fills the quota.
   const limit = !owner ? 240000 : ["post", "reply"].includes(body.action) ? 300000 : 380000;
   if (Buffer.byteLength(JSON.stringify(state.row)) > limit) {
-    throw new BadRequestError("This campaign has reached its review storage limit.");
+    throw new BadRequestError("Review storage is full. The creator can clear closed threads to free space.");
   }
   await saveReview(state, replacement);
 }

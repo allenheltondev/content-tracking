@@ -5,10 +5,10 @@ import { readReview, changeReview } from "../services/draft-review.mjs";
 
 export function registerDraftReviewRoutes(app) {
   for (const shared of [false, true]) {
-    const path = shared ? "/public/reviews/:campaignId/:token" : "/campaigns/:campaignId/review";
+    const path = shared ? "/public/reviews/:campaignId" : "/campaigns/:campaignId/review";
     const access = ({ event, params }) => ({
       campaignId: requireCampaignId(params.campaignId),
-      ...(shared ? { token: params.token } : { owner: requireTenantId(event) }),
+      ...(shared ? { token: Object.entries(event.headers ?? {}).find(([key]) => key.toLowerCase() === "x-review-token")?.[1] } : { owner: requireTenantId(event) }),
     });
     app.get(path, async ctx => {
       const response = jsonResponse(200, await readReview(access(ctx)));

@@ -1,4 +1,3 @@
-import DraftReview from "../components/DraftReview";
 import type { ReactElement } from 'react';
 import { useCallback, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -704,7 +703,11 @@ export default function CampaignDetail(): ReactElement {
 
       {activeTab === 'draft' && (
         <>
-          {campaign.content_id && <DraftReview campaignId={campaign.campaign_id} />}
+          {campaign.content_id && (
+            <Link className="btn-link" to={`/content/${campaign.content_id}?tab=review`}>
+              Review drafts and feedback →
+            </Link>
+          )}
           <CampaignDraftTab
             apiFetch={apiFetch}
             campaign={campaign}
