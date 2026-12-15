@@ -257,11 +257,17 @@ export type SocialPlatform = 'twitter' | 'linkedin' | 'instagram' | 'bluesky';
 // A published post on a social platform. Engagement metrics are written
 // back by the Chrome extension; `last_fetched` is the server timestamp of
 // the most recent metrics write.
+// One record follows a social post from draft to live. A live post has the
+// url it was published at and can have engagement. `text` is its wording,
+// which the sponsor review shows.
 export interface SocialPost {
   campaign_id: string;
   post_id: string;
+  status: 'live';
   platform: SocialPlatform;
   url: string;
+  title: string | null;
+  text: string | null;
   notes: string | null;
   analytics: Record<string, number> | null;
   last_fetched: string | null;
@@ -270,10 +276,30 @@ export interface SocialPost {
   updated_at: string | null;
 }
 
+// A social post that is written but not published: no url, so no engagement.
+export interface SocialDraft extends Omit<SocialPost, 'status' | 'platform' | 'url' | 'text'> {
+  status: 'draft';
+  platform: SocialPlatform | null;
+  url: null;
+  text: string;
+}
+
+// A live post by its url, a draft by its text, or both.
 export interface CreateSocialPostRequest {
-  url: string;
+  url?: string;
+  text?: string;
+  title?: string;
   platform?: SocialPlatform;
   notes?: string;
+}
+
+// Adding the url is what takes a draft live.
+export interface UpdateSocialPostRequest {
+  url?: string;
+  text?: string | null;
+  title?: string | null;
+  platform?: SocialPlatform;
+  notes?: string | null;
 }
 
 // A daily engagement snapshot for one social post. The metric values are
@@ -336,7 +362,10 @@ export interface ContentPostSnapshotsResponse {
 export interface CampaignDetailResponse {
   campaign: Campaign;
   links: CampaignLink[];
+  // Live social posts. Everything that measures engagement reads these.
   social_posts: SocialPost[];
+  // Written, not yet published.
+  social_drafts?: SocialDraft[];
   content_posts: ContentPost[];
   brief: CampaignBrief | null;
   draft: CampaignDraft | null;

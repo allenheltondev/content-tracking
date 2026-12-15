@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { useState } from 'react';
 import type { CreateSocialPostRequest, SocialPlatform } from '../api/types';
+import { SOCIAL_PLATFORMS, SOCIAL_PLATFORM_LABELS, inferSocialPlatform } from '../lib/socialPosts';
 
 interface Props {
   busy: boolean;
@@ -9,64 +10,93 @@ interface Props {
   onCancel?: () => void;
 }
 
-// Infers the platform from a post URL the same way the API does, so the
-// "platform" dropdown defaults sensibly and the user rarely has to touch
-// it. Returns undefined when the host isn't one we recognize.
-function inferPlatform(url: string): SocialPlatform | undefined {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
-  } catch {
-    return undefined;
-  }
-  if (host === 'twitter.com' || host === 'x.com' || host.endsWith('.twitter.com')) return 'twitter';
-  if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) return 'linkedin';
-  if (host === 'instagram.com' || host.endsWith('.instagram.com')) return 'instagram';
-  if (host === 'bsky.app' || host.endsWith('.bsky.app')) return 'bluesky';
-  return undefined;
-}
+type Kind = 'live' | 'draft';
 
+// Adds a social post to a campaign. A post that is already out is added by
+// its URL. One that is still being written is added as a draft by its
+// wording, and gets its URL later on the same record.
 export default function RegisterSocialPostForm({ busy, serverError, onSubmit, onCancel }: Props): ReactElement {
+  const [kind, setKind] = useState<Kind>('live');
   const [url, setUrl] = useState('');
+  const [text, setText] = useState('');
   const [platform, setPlatform] = useState<SocialPlatform | ''>('');
   const [notes, setNotes] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const submit = (): void => {
     setValidationError(null);
-    const trimmedUrl = url.trim();
-    if (!/^https?:\/\//i.test(trimmedUrl)) {
-      setValidationError('URL must start with http:// or https://.');
-      return;
+    const payload: CreateSocialPostRequest = {};
+    if (kind === 'live') {
+      const trimmedUrl = url.trim();
+      if (!/^https?:\/\//i.test(trimmedUrl)) {
+        setValidationError('URL must start with http:// or https://.');
+        return;
+      }
+      const resolved = platform || inferSocialPlatform(trimmedUrl);
+      if (!resolved) {
+        setValidationError('Could not infer the platform from this URL. Pick one below.');
+        return;
+      }
+      payload.url = trimmedUrl;
+      payload.platform = resolved;
+    } else {
+      if (text.trim().length === 0) {
+        setValidationError('Write the post first.');
+        return;
+      }
+      payload.text = text;
+      if (platform) payload.platform = platform;
     }
-    const resolved = platform || inferPlatform(trimmedUrl);
-    if (!resolved) {
-      setValidationError('Could not infer the platform from this URL. Pick one below.');
-      return;
-    }
-    const payload: CreateSocialPostRequest = { url: trimmedUrl, platform: resolved };
     if (notes.trim().length > 0) payload.notes = notes.trim();
     onSubmit(payload);
     setUrl('');
+    setText('');
     setNotes('');
     setPlatform('');
   };
 
   return (
     <fieldset className="border border-border rounded-lg px-4 py-3 space-y-3 mt-4">
-      <legend className="px-1 text-sm font-medium text-foreground">Track a social post</legend>
+      <legend className="px-1 text-sm font-medium text-foreground">Add a social post</legend>
 
-      <label className="block">
-        <span className="field-label">Post URL</span>
-        <input
-          type="url"
-          className="input"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://x.com/you/status/123…"
-          disabled={busy}
-        />
-      </label>
+      <div className="flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="Where the post stands">
+        {([['live', 'It is live'], ['draft', 'It is a draft']] as const).map(([value, label]) => (
+          <label key={value} className="flex items-center gap-1.5">
+            <input type="radio" name="social-post-kind" checked={kind === value} onChange={() => setKind(value)} disabled={busy} />
+            {label}
+          </label>
+        ))}
+      </div>
+
+      {kind === 'live' ? (
+        <label className="block">
+          <span className="field-label">Post URL</span>
+          <input
+            type="url"
+            className="input"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://x.com/you/status/123…"
+            disabled={busy}
+          />
+        </label>
+      ) : (
+        <label className="block">
+          <span className="field-label">Draft</span>
+          <textarea
+            className="input"
+            rows={5}
+            maxLength={10000}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="What the post will say"
+            disabled={busy}
+          />
+          <span className="block text-xs text-muted-foreground mt-1">
+            The sponsor sees it in the shared review. Add its URL here once it is out.
+          </span>
+        </label>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block">
@@ -77,11 +107,10 @@ export default function RegisterSocialPostForm({ busy, serverError, onSubmit, on
             onChange={(e) => setPlatform(e.target.value as SocialPlatform | '')}
             disabled={busy}
           >
-            <option value="">auto-detect</option>
-            <option value="twitter">twitter / x</option>
-            <option value="linkedin">linkedin</option>
-            <option value="instagram">instagram</option>
-            <option value="bluesky">bluesky</option>
+            <option value="">{kind === 'live' ? 'Auto-detect' : 'Not decided'}</option>
+            {SOCIAL_PLATFORMS.map((p) => (
+              <option key={p} value={p}>{SOCIAL_PLATFORM_LABELS[p]}</option>
+            ))}
           </select>
         </label>
         <label className="block">
@@ -102,7 +131,7 @@ export default function RegisterSocialPostForm({ busy, serverError, onSubmit, on
 
       <div className="flex items-center gap-2">
         <button type="button" className="btn btn-primary" onClick={submit} disabled={busy}>
-          {busy ? 'Adding…' : 'Track post'}
+          {busy ? 'Adding…' : kind === 'live' ? 'Track post' : 'Save draft'}
         </button>
         {onCancel && (
           <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>

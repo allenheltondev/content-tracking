@@ -1,3 +1,4 @@
+import AddDraftToCampaign from '../components/AddDraftToCampaign';
 import type { FormEvent, ReactElement } from 'react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -355,6 +356,9 @@ export default function Compose(): ReactElement {
               </span>
             )}
           </div>
+          {draftFormat === 'social' && (
+            <AddDraftToCampaign text={editedPost} platform={draftPlatform} disabled={busy} />
+          )}
           <p className="text-xs text-muted-foreground">
             Saving teaches your {platformLabel(draftPlatform)} voice and counts toward the next refresh.
           </p>

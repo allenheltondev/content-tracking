@@ -22,6 +22,8 @@ import type {
 } from '../api/types';
 import ClicksChart from '../components/ClicksChart';
 import RegisterSocialPostForm from '../components/RegisterSocialPostForm';
+import SocialDrafts from '../components/SocialDrafts';
+import { SOCIAL_PLATFORM_LABELS } from '../lib/socialPosts';
 import RegisterContentPostForm from '../components/RegisterContentPostForm';
 import CampaignBriefSection from '../components/CampaignBriefSection';
 import TabButton from '../components/TabButton';
@@ -187,10 +189,15 @@ export default function CampaignDetail(): ReactElement {
     setPostError(null);
     try {
       const post = await createSocialPost(apiFetch, campaignId, payload);
-      queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) =>
-        prev ? { ...prev, social_posts: [...prev.social_posts, post] } : prev,
-      );
+      queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) => {
+        if (!prev) return prev;
+        return post.status === 'live'
+          ? { ...prev, social_posts: [...prev.social_posts, post] }
+          : { ...prev, social_drafts: [...(prev.social_drafts ?? []), post] };
+      });
       void queryClient.invalidateQueries({ queryKey: ['campaign', campaignId], exact: true });
+      // A draft's wording is what the sponsor review shows.
+      void queryClient.invalidateQueries({ queryKey: ['draft-review', campaignId] });
       setShowPostForm(false);
     } catch (err) {
       setPostError(err instanceof ApiError ? err.message : (err as Error).message);
@@ -209,6 +216,7 @@ export default function CampaignDetail(): ReactElement {
         : prev,
     );
     void queryClient.invalidateQueries({ queryKey: ['campaign', campaignId], exact: true });
+    void queryClient.invalidateQueries({ queryKey: ['draft-review', campaignId] });
   };
 
   const handleTrackContentPost = async (payload: CreateContentPostRequest): Promise<void> => {
@@ -263,6 +271,7 @@ export default function CampaignDetail(): ReactElement {
   }
 
   const { campaign, links, social_posts: socialPosts, content_posts: contentPosts } = bundle;
+  const socialDrafts = bundle.social_drafts ?? [];
 
   const onCampaignChange = (updated: Campaign): void => {
     const previous = campaign;
@@ -409,8 +418,8 @@ export default function CampaignDetail(): ReactElement {
               <div className="space-y-1">
                 <h2 className="text-lg font-semibold text-foreground">Social posts</h2>
                 <p className="text-sm text-muted-foreground">
-                  Engagement is captured automatically by the Booked browser extension when you
-                  visit each post.{' '}
+                  Each post is one entry from draft to live. Engagement is captured automatically
+                  by the Booked browser extension when you visit a live post.{' '}
                   <span className="font-medium text-foreground">Last fetched</span> shows the most
                   recent capture.
                 </p>
@@ -431,7 +440,7 @@ export default function CampaignDetail(): ReactElement {
                     type="button"
                     className="btn btn-secondary py-1 px-2 text-sm"
                     onClick={() => setShowPostForm(true)}
-                    aria-label="Track a new social post"
+                    aria-label="Add a social post"
                   >
                     + Add post
                   </button>
@@ -439,9 +448,12 @@ export default function CampaignDetail(): ReactElement {
               </div>
             </div>
             {postError && <p className="form-error">{postError}</p>}
+            <SocialDrafts campaignId={campaign.campaign_id} drafts={socialDrafts} contentId={campaign.content_id} />
             {socialPosts.length === 0 ? (
               <p className="text-muted-foreground">
-                No social posts tracked yet. Click + Add post to start tracking one.
+                {socialDrafts.length === 0
+                  ? 'No social posts yet. Click + Add post to track a live one or save a draft.'
+                  : 'No live posts yet.'}
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -458,7 +470,7 @@ export default function CampaignDetail(): ReactElement {
                 <tbody>
                   {socialPosts.map((post) => (
                     <tr key={post.post_id}>
-                      <td>{post.platform}</td>
+                      <td>{SOCIAL_PLATFORM_LABELS[post.platform] ?? post.platform}</td>
                       <td>
                         <a
                           href={post.url}
@@ -468,6 +480,9 @@ export default function CampaignDetail(): ReactElement {
                         >
                           {truncate(post.url, 50)}
                         </a>
+                        {post.text && (
+                          <span className="block text-xs text-foreground" title={post.text}>{truncate(post.text, 90)}</span>
+                        )}
                         {post.notes && (
                           <span className="block text-xs text-muted-foreground">{post.notes}</span>
                         )}
