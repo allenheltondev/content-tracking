@@ -57,15 +57,16 @@ export function createClient({ apiUrl, apiKey, fetchImpl = fetch }) {
         throw err;
       }
     },
-    // The campaign draft this post should fill, or null when none clearly
-    // fits. A 404 is a deployment from before campaigns started drafts, where
+    // { match, existing }. `match` is the campaign draft this post should
+    // fill, or null when none clearly fits. `existing` is a record that
+    // already has the post's slug and the slug lookup missed. A 404 is a deployment from before campaigns started drafts, where
     // there is nothing to match.
     async matchDraft(post) {
       try {
         const res = await call('POST', '/content/match-draft', post);
-        return res?.match ?? null;
+        return { match: res?.match ?? null, existing: res?.existing ?? null };
       } catch (err) {
-        if (err.status === 404) return null;
+        if (err.status === 404) return { match: null, existing: null };
         throw err;
       }
     },

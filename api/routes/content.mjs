@@ -42,6 +42,8 @@ import {
   formatContentSummary,
   campaignDraftSlug,
   formatDraftMatch,
+  isReservedSlug,
+  reservedSlugError,
   validateContentCreate,
   validateContentQuestion,
   validateContentUpdate,
@@ -177,6 +179,18 @@ export function registerContentRoutes(app) {
     const fields = validateContentUpdate(parseBody(event));
     if (Object.keys(fields).length === 0) {
       throw new BadRequestError("request body must contain at least one updatable field");
+    }
+
+    // The campaign-draft slug namespace is reserved for placeholders. The
+    // edit form echoes a placeholder's own slug back, which is fine and is
+    // dropped as a no-op. No record may move into the namespace.
+    if (isReservedSlug(fields.slug)) {
+      const current = await getContent(tenantId, contentId);
+      if (current.slug !== fields.slug) throw reservedSlugError();
+      delete fields.slug;
+      if (Object.keys(fields).length === 0) {
+        return jsonResponse(200, await contentView(tenantId, current));
+      }
     }
 
     // campaign_id owns a bidirectional 1:1 link (with a back-pointer on the

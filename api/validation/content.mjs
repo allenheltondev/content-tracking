@@ -59,11 +59,17 @@ export function campaignDraftSlug(campaignId) {
   return `${CAMPAIGN_DRAFT_SLUG_PREFIX}${String(campaignId).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 }
 
+export function isReservedSlug(slug) {
+  return typeof slug === "string" && slug.startsWith(CAMPAIGN_DRAFT_SLUG_PREFIX);
+}
+
+export function reservedSlugError() {
+  return new BadRequestError(`slug must not start with ${CAMPAIGN_DRAFT_SLUG_PREFIX}; that prefix is reserved`);
+}
+
 function validateRequestSlug(value) {
   const slug = validateSlug(value);
-  if (slug.startsWith(CAMPAIGN_DRAFT_SLUG_PREFIX)) {
-    throw new BadRequestError(`slug must not start with ${CAMPAIGN_DRAFT_SLUG_PREFIX}; that prefix is reserved`);
-  }
+  if (isReservedSlug(slug)) throw reservedSlugError();
   return slug;
 }
 
@@ -284,10 +290,18 @@ export function validateDraftClaim(body) {
   };
 }
 
-// `found` is findCampaignDraftFor's result: { content, campaign, reason } or null.
+// `found` is findCampaignDraftFor's result: { existing }, { content, campaign,
+// reason } or null. `existing` is the record that already has the post's slug.
 export function formatDraftMatch(found) {
-  if (!found) return { match: null };
+  if (!found) return { match: null, existing: null };
+  if (found.existing) {
+    return {
+      match: null,
+      existing: { content_id: found.existing.contentId, campaign_id: found.existing.campaignId ?? null },
+    };
+  }
   return {
+    existing: null,
     match: {
       content_id: found.content.contentId,
       title: found.content.title,

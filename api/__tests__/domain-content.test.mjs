@@ -404,6 +404,8 @@ describe("domain/content", () => {
     // ConditionExpression names against one stored row.
     function conditionalStore(row) {
       return async ({ input: i }) => {
+        // The consistent read that follows a failed condition.
+        if (!i.UpdateExpression) return { Item: row ? { ...row } : undefined };
         const v = i.ExpressionAttributeValues;
         const holds = row
           && row.campaignId === v[":campaignId"]
@@ -447,6 +449,23 @@ describe("domain/content", () => {
     ])("refuses with a conflict when the draft %s", async (_why, row) => {
       mockSend.mockImplementation(conditionalStore(row));
       await expect(claimCampaignDraft(TENANT, "C1", CLAIM)).rejects.toMatchObject({ statusCode: 409 });
+    });
+
+    // A parallel run or a retry of the same post. The by-slug index may not
+    // show the first claim yet, so the claim itself has to answer.
+    test("a second claim by the same post gets the claimed record from a consistent read, and writes nothing", async () => {
+      const row = placeholder();
+      mockSend.mockImplementation(conditionalStore(row));
+      await claimCampaignDraft(TENANT, "C1", CLAIM);
+      const body = row.contentMarkdown;
+
+      const again = await claimCampaignDraft(TENANT, "C1", { ...CLAIM, contentMarkdown: "A later edit." });
+
+      expect(again).toMatchObject({ contentId: "C1", slug: "building-with-acme" });
+      expect(row.contentMarkdown).toBe(body);
+      const read = mockSend.mock.calls.at(-1)[0].input;
+      expect(read.ConsistentRead).toBe(true);
+      expect(read.Key).toEqual(contentKey(TENANT, "C1"));
     });
 
     test("rethrows anything that is not a failed condition", async () => {

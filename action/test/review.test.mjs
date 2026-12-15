@@ -14,7 +14,15 @@ function fakeClient(overrides = {}) {
     getReview: async (_id, rid) => ({ id: rid, status: 'succeeded' }),
     getSuggestions: async () => ({ suggestions: [{ id: 's1', review_id: 'R1' }], review: { id: 'R1', status: 'succeeded', summary: 'ok' } }),
   };
-  return { client: { ...base, ...overrides }, calls };
+  const client = { ...base, ...overrides };
+  // Tests hand matchDraft a bare match (or null); the client's real shape is
+  // { match, existing }.
+  const rawMatch = client.matchDraft;
+  client.matchDraft = async (p) => {
+    const r = await rawMatch(p);
+    return r && ('existing' in r || 'match' in r) ? r : { match: r ?? null, existing: null };
+  };
+  return { client, calls };
 }
 
 test('reviewPost creates a new post when the slug is unknown, then polls to done', async () => {
@@ -202,17 +210,33 @@ test('a post that loses the claim looks again and creates its own record without
   assert.equal(res.campaign, null);
 });
 
-test('a post whose parallel run won the claim finds that record by slug on the second look', async () => {
-  const found = [null, { content_id: 'C7', campaign_id: 'K1' }];
+// The slug index lags behind a claim made by a parallel run of the same post.
+// The slug lookup misses, but Booked's candidate check reads the table and
+// reports the claimed record. The post must update it, not create a second.
+test('a lagged slug lookup followed by an up-to-date candidate lookup updates the claimed record', async () => {
   const { client, calls } = fakeClient({
-    findBySlug: async () => found.shift(),
-    matchDraft: async () => MATCH,
-    claimDraft: async () => { throw conflict(); },
+    findBySlug: async () => null,
+    matchDraft: async () => ({ match: null, existing: { content_id: 'C7', campaign_id: 'K1' } }),
   });
   const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
 
   assert.deepEqual(calls[0], ['update', 'C7', { content_markdown: 'b', title: 'X' }]);
+  assert.equal(calls.some((c) => c[0] === 'create' || c[0] === 'claim'), false);
+  assert.equal(res.contentId, 'C7');
   assert.deepEqual(res.campaign, { claimed: false });
+});
+
+// Both lookups lag: the slug misses and the draft still looks open. The
+// server answers the second claim with the record the first claim made.
+test('a second claim by the same post gets the record it already holds', async () => {
+  const { client, calls } = fakeClient({
+    findBySlug: async () => null,
+    matchDraft: async () => MATCH,
+    claimDraft: async (id) => ({ content_id: id, campaign_id: 'K1', slug: 'x' }),
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(res.contentId, 'C7');
+  assert.equal(calls.some((c) => c[0] === 'create'), false);
 });
 
 test('a post that loses the claim can take another draft that is still open', async () => {

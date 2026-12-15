@@ -940,11 +940,18 @@ creating a second, unlinked piece. Read-only. The caller takes the draft with
     "campaign_id": "01J...",
     "campaign_name": "Acme launch",
     "reason": "The post covers Acme Topics, which the brief asks for."
-  }
+  },
+  "existing": null
 }
 ```
 
-`match` is `null` when no draft clearly fits. Candidates are blog drafts with
+`existing` is `null`, or `{ content_id, campaign_id }` when a recent draft
+already has the post's `slug`. The by-slug lookup reads an eventually
+consistent index and can miss a record claimed a moment ago. Update that
+record. `match` is then `null`.
+
+`match` is `null` when no draft clearly fits. Each listed draft is read back
+from the table with a consistent read before it is offered. Candidates are blog drafts with
 no body that still carry their placeholder slug, among the tenant's 100 most
 recent pieces. Their campaign must have a blog deliverable and must not be
 completed. The first 10 that qualify go to the model. A model compares the post with each campaign's
@@ -970,13 +977,18 @@ write sets the post's slug, title and body. Use it with the `content_id` and
 
 **Response:** `200` with the updated content record.
 
+A second claim with the same `slug` and `campaign_id` returns the record the
+first one made and writes nothing, so a retry or a parallel run of the same
+post is safe.
+
 **Errors:** `409` when the piece is no longer an untouched placeholder for that
 campaign: another post claimed it, it has a body, it was unlinked or relinked,
 it is not a blog draft, or it no longer exists. Nothing is written. Look the
 post up again by slug, then match again.
 
 Slugs that start with `campaign-draft-` are reserved. This endpoint and
-`POST /content` reject them with `400`.
+`POST /content` reject them with `400`. `PATCH /content/{contentId}` rejects
+one unless it is the record's current slug.
 
 ### POST /content/ask
 

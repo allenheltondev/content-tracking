@@ -257,10 +257,11 @@ export async function getContent(tenantId, contentId) {
 
 // Returns the content (without throwing) for callers that need existence
 // without a 404 — e.g. the publish trigger and campaign linkage.
-export async function findContent(tenantId, contentId) {
+export async function findContent(tenantId, contentId, { consistent = false } = {}) {
   const result = await ddb.send(new GetCommand({
     TableName: TABLE_NAME,
     Key: contentKey(tenantId, contentId),
+    ...(consistent ? { ConsistentRead: true } : {}),
   }));
   return result.Item ?? null;
 }
@@ -384,7 +385,8 @@ export async function updateContent(tenantId, contentId, fields) {
 // placeholder for the expected campaign (its reserved slug, a blog draft, no
 // body). The claim itself replaces the slug, so of two posts racing for one
 // placeholder exactly one wins and the other gets a 409, as does a claim on a
-// draft that was written into, unlinked, relinked or deleted in between.
+// draft that was written into, unlinked, relinked or deleted in between. A
+// second claim by the same post (same slug) gets the record it already holds.
 export async function claimCampaignDraft(tenantId, contentId, { campaignId, placeholderSlug, slug, title, contentMarkdown }) {
   try {
     const result = await ddb.send(new UpdateCommand({
@@ -420,6 +422,13 @@ export async function claimCampaignDraft(tenantId, contentId, { campaignId, plac
     return result.Attributes;
   } catch (err) {
     if (isConditionalCheckFailed(err)) {
+      // A strongly consistent read of the row settles who holds it. When it
+      // already carries this post's slug for this campaign, the same post
+      // claimed it a moment ago (a parallel run or a retry) and the claim is
+      // answered with that record. The by-slug index may not show it yet, so
+      // the caller can't be left to find it there.
+      const current = await findContent(tenantId, contentId, { consistent: true });
+      if (current && current.slug === slug && current.campaignId === campaignId) return current;
       throw new ConflictError(`Content ${contentId} is no longer an unclaimed draft for campaign ${campaignId}`);
     }
     throw err;

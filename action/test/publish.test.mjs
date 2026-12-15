@@ -23,7 +23,15 @@ function fakeClient(overrides = {}) {
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
   };
-  return { client: { ...base, ...overrides }, calls };
+  const client = { ...base, ...overrides };
+  // Tests hand matchDraft a bare match (or null); the client's real shape is
+  // { match, existing }.
+  const rawMatch = client.matchDraft;
+  client.matchDraft = async (p) => {
+    const r = await rawMatch(p);
+    return r && ('existing' in r || 'match' in r) ? r : { match: r ?? null, existing: null };
+  };
+  return { client, calls };
 }
 
 test('contentPayload publishes with the full metadata set', () => {
@@ -195,6 +203,16 @@ test('publishPost fills a campaign draft for a post that skipped review, keeping
   assert.equal(calls[0][2].slug, 'my-post');
   assert.deepEqual(calls[1].slice(0, 2), ['update', 'C7']);
   assert.equal('source' in calls[1][2], false);
+});
+
+test('publishPost updates a record the slug lookup missed but the candidate check found', async () => {
+  const { client, calls } = fakeClient({
+    matchDraft: async () => ({ match: null, existing: { content_id: 'C7', campaign_id: 'K1' } }),
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+  assert.equal(res.created, false);
+  assert.deepEqual(calls.map((c) => c[0]), ['update']);
+  assert.equal(calls[0][1], 'C7');
 });
 
 test('publishPost creates its own record when another post took the matched draft first', async () => {

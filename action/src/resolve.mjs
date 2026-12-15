@@ -15,9 +15,13 @@
 // A claim can lose: another post took the draft first, or someone edited or
 // unlinked it after the match. The server answers 409 (or 404 when the draft
 // is gone) and nothing is written. The post is then looked up again from the
-// top, never written over the draft. The second look finds the record by slug
-// when a parallel run of the same post won, and otherwise matches among the
-// drafts that are still open.
+// top, never written over the draft, and matches among the drafts that are
+// still open.
+//
+// A parallel run of the same post is not a loss. The slug lookup can lag
+// behind a claim, so it is never the only guard: the server answers a second
+// claim with the same slug with the record the first one made, and the match
+// call reports a draft that already has the slug as `existing`.
 //
 // A matching error is not swallowed: carrying on would create the duplicate
 // this exists to prevent. The run is idempotent, so a re-run recovers.
@@ -32,13 +36,17 @@ export async function resolveContent(client, post) {
     const existing = await client.findBySlug(post.slug);
     if (existing) return { record: existing, match: null };
 
-    const match = await client.matchDraft({
+    const { match, existing: claimed } = await client.matchDraft({
       title: post.title,
       slug: post.slug,
       description: post.description,
       tags: post.tags?.length ? post.tags : undefined,
       excerpt: String(post.body ?? '').slice(0, EXCERPT_MAX),
     });
+    // The slug lookup reads an eventually consistent index. Booked checks the
+    // campaign drafts against the table and reports one that already has this
+    // slug, so a record claimed a moment ago is updated, never duplicated.
+    if (claimed) return { record: claimed, match: null };
     if (!match) return { record: null, match: null };
 
     try {

@@ -478,6 +478,7 @@ describe("automation surface (API key)", () => {
     expect(tenant).toBe(SUB);
     expect(post).toMatchObject({ title: "Building with Acme", slug: "building-with-acme" });
     expect(post.excerpt).toHaveLength(4000);
+    expect(JSON.parse(res.body).existing).toBeNull();
     expect(JSON.parse(res.body).match).toEqual({
       content_id: "C9",
       title: "Acme launch",
@@ -491,7 +492,10 @@ describe("automation surface (API key)", () => {
     const { findCampaignDraftFor } = await import("../services/draft-match.mjs");
     findCampaignDraftFor.mockResolvedValue(null);
     const res = await routes["POST /content/match-draft"](ctx({ body: { title: "Mine" } }));
-    expect(JSON.parse(res.body)).toEqual({ match: null });
+    expect(JSON.parse(res.body)).toEqual({ match: null, existing: null });
+    findCampaignDraftFor.mockResolvedValue({ existing: { contentId: "C7", campaignId: "K1" } });
+    const hit = await routes["POST /content/match-draft"](ctx({ body: { title: "Mine", slug: "mine" } }));
+    expect(JSON.parse(hit.body)).toEqual({ match: null, existing: { content_id: "C7", campaign_id: "K1" } });
     await expect(routes["POST /content/match-draft"](ctx({ body: {} }))).rejects.toThrow(/title/);
     await expect(routes["POST /content/match-draft"](ctx({ body: { title: "x" }, authSource: "sibling" })))
       .rejects.toThrow(/dashboard sign-in or an API key/);
@@ -532,6 +536,38 @@ describe("automation surface (API key)", () => {
     await expect(routes["POST /content"](ctx({
       body: { type: "blog", source: "owned", status: "draft", title: "x", slug: "campaign-draft-k1", content_markdown: "Body." },
     }))).rejects.toThrow(/reserved/);
+  });
+
+  test("PATCH refuses to move an ordinary record into the reserved slug namespace", async () => {
+    getContent.mockResolvedValue({ contentId: "C1", slug: "my-post", title: "Mine", tags: [] });
+    await expect(routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1", title: "Mine" } }),
+    )).rejects.toThrow(/reserved/);
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
+  test("PATCH refuses to rename one placeholder to another placeholder's slug", async () => {
+    getContent.mockResolvedValue({ contentId: "C1", slug: "campaign-draft-k1", campaignId: "K1", tags: [] });
+    await expect(routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k2" } }),
+    )).rejects.toThrow(/reserved/);
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
+  test("PATCH lets a placeholder echo its own reserved slug and never writes it", async () => {
+    const row = { contentId: "C1", slug: "campaign-draft-k1", campaignId: "K1", title: "Acme", tags: [] };
+    getContent.mockResolvedValue(row);
+    updateContent.mockResolvedValue({ ...row, title: "Acme launch" });
+    const res = await routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1", title: "Acme launch" } }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(updateContent).toHaveBeenCalledWith(SUB, "C1", { title: "Acme launch" });
+
+    updateContent.mockClear();
+    const echo = await routes["PATCH /content/:contentId"](ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1" } }));
+    expect(echo.statusCode).toBe(200);
+    expect(updateContent).not.toHaveBeenCalled();
   });
 
   test("GET /content/by-slug/:slug resolves a slug to its content", async () => {
