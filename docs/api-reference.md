@@ -914,6 +914,11 @@ For optimistic concurrency, pass the original `updated_at` as
 `expected_updated_at`. A conflicting edit returns 409, including during a
 slug rename. Send sponsorship changes separately from versioned edits.
 
+The version check is optional. The blog GitHub Action omits `expected_updated_at`
+and treats the repository as the source of truth. Copy accepted edits into
+the source Markdown before pushing. The next sync of that post can overwrite
+changes made only in Booked.
+
 Changing `slug` moves the slug-ownership row in the same transaction as the
 update. `409` when another piece already has the new slug, and nothing is
 changed.

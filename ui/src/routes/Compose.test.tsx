@@ -137,6 +137,32 @@ describe('Compose: save as content', () => {
     expect(vi.mocked(updateContent).mock.calls[0][2].title).toBe(created);
   });
 
+  it('offers a separate copy after a version conflict and updates that copy on later saves', async () => {
+    renderCompose();
+    const body = await compose('Queues', 'First text');
+    vi.mocked(createContent).mockResolvedValueOnce({ content_id: 'C1', updated_at: 'v1' } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Save as content' }));
+    await screen.findByRole('link', { name: /Saved to content/ });
+
+    fireEvent.change(body, { target: { value: 'Local edits' } });
+    vi.mocked(updateContent).mockRejectedValueOnce(new ApiError(409, 'Conflict', null));
+    fireEvent.click(screen.getByRole('button', { name: 'Update content' }));
+    const copy = await screen.findByRole('button', { name: 'Save as new content' });
+    expect(body).toHaveValue('Local edits');
+    expect(screen.getByRole('link', { name: /Open latest version/ })).toHaveAttribute('href', '/content/C1');
+    expect(createContent).toHaveBeenCalledTimes(1);
+
+    vi.mocked(createContent).mockResolvedValueOnce({ content_id: 'C2', updated_at: 'v2' } as never);
+    fireEvent.click(copy);
+    expect(await screen.findByRole('link', { name: /Saved to content/ })).toHaveAttribute('href', '/content/C2');
+    expect(vi.mocked(createContent).mock.calls[1][1].content_markdown).toBe('Local edits');
+    fireEvent.change(body, { target: { value: 'More edits' } });
+    vi.mocked(updateContent).mockResolvedValueOnce({ content_id: 'C2', updated_at: 'v3' } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Update content' }));
+    await waitFor(() => expect(updateContent).toHaveBeenLastCalledWith(expect.anything(), 'C2',
+      expect.objectContaining({ expected_updated_at: 'v2', content_markdown: 'More edits' })));
+  });
+
   it('goes back to creating when the saved record is gone', async () => {
     renderCompose();
     const body = await compose('Queues', 'First text');
