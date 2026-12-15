@@ -16,9 +16,6 @@ export async function reviewPost(client, post, opts = {}) {
     ? await client.updateContent(record.content_id, {
         content_markdown: post.body,
         title: post.title,
-        // A claimed campaign draft takes the post's slug, so later runs and
-        // the publish step find it by slug.
-        ...(match ? { slug: post.slug } : {}),
       })
     : await client.createContent({
         slug: post.slug,

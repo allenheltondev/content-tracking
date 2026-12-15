@@ -1,5 +1,6 @@
 import {
   attachCampaign,
+  claimCampaignDraft,
   createContent,
   deleteContent,
   detachCampaign,
@@ -39,10 +40,12 @@ import {
   formatContent,
   formatContentAnswer,
   formatContentSummary,
+  campaignDraftSlug,
   formatDraftMatch,
   validateContentCreate,
   validateContentQuestion,
   validateContentUpdate,
+  validateDraftClaim,
   validateDraftMatch,
 } from "../validation/content.mjs";
 import { findCampaignDraftFor } from "../services/draft-match.mjs";
@@ -70,7 +73,8 @@ export function registerContentRoutes(app) {
 
   // POST /content/match-draft — which campaign draft, if any, a post from the
   // blog repo should fill. Every new campaign starts an empty draft; this lets
-  // a CI hook land the real post on it. Reads only, so a retry just re-runs.
+  // a CI hook find it. Reads only, so a retry just re-runs. The caller then
+  // takes the draft with POST /content/{id}/claim-draft.
   // Publisher-scoped (dashboard OR API key). `match` is null when nothing
   // clearly fits, and the caller creates a new piece as before.
   app.post("/content/match-draft", async ({ event }) => {
@@ -78,6 +82,20 @@ export function registerContentRoutes(app) {
     const post = validateDraftMatch(parseBody(event));
     return jsonResponse(200, formatDraftMatch(await findCampaignDraftFor(tenantId, post)));
   });
+
+  // POST /content/:contentId/claim-draft — the write half of match-draft: the
+  // post takes over the campaign's empty draft, with its slug, title and body.
+  // Atomic and conditional, so two posts that matched the same draft can't
+  // both land on it. The loser gets a 409 and looks the post up again.
+  app.post("/content/:contentId/claim-draft", withIdempotency(async ({ event, params }) => {
+    const tenantId = requirePublisherTenantId(event);
+    const claim = validateDraftClaim(parseBody(event));
+    const claimed = await claimCampaignDraft(tenantId, params.contentId, {
+      ...claim,
+      placeholderSlug: campaignDraftSlug(claim.campaignId),
+    });
+    return jsonResponse(200, await contentView(tenantId, claimed));
+  }));
 
   // POST /content/ask — RAG Q&A over the tenant's content catalog. Embeds the
   // question, retrieves the nearest chunks from the vector index (tenant-

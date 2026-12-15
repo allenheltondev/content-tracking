@@ -51,11 +51,13 @@ export default function Calendar(): ReactElement {
   const content: ContentSummary[] = useMemo(() => data?.content ?? [], [data]);
   const error = queryError ? (queryError as Error).message : null;
 
-  // Best-effort: the calendar still shows content when campaigns fail to load.
+  // Shares ['campaigns'] with Home and Campaigns, so a failure must stay a
+  // failure in the cache. The calendar still shows content without it.
   const campaignsQuery = useQuery({
     queryKey: ['campaigns'],
-    queryFn: () => listAllCampaigns(apiFetch).catch(() => ({ campaigns: [] as Campaign[] })),
+    queryFn: () => listAllCampaigns(apiFetch),
   });
+  const campaignsError = campaignsQuery.error ? (campaignsQuery.error as Error).message : null;
   const dueByDay = useMemo(() => {
     const map = new Map<string, Campaign[]>();
     for (const c of campaignsQuery.data?.campaigns ?? []) {
@@ -122,6 +124,9 @@ export default function Calendar(): ReactElement {
       />
 
       {error && <p className="form-error">Could not load content: {error}</p>}
+      {campaignsError && (
+        <p className="form-error">Could not load campaigns, so due dates are missing: {campaignsError}</p>
+      )}
 
       <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
         {(Object.keys(STATUS_DOT) as ContentStatus[]).map((s) => (

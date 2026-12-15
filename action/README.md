@@ -159,11 +159,18 @@ The action looks for a post's record in two steps before creating one:
 1. **By slug** (`GET /content/by-slug/{slug}`). This finds the record an
    earlier run created or claimed.
 2. **Against campaign drafts** (`POST /content/match-draft`). Booked starts an
-   empty draft with every new campaign, named after the campaign, so it never
-   shares the post's slug. Booked compares the post's title, description, tags
+   empty blog draft with every new blog campaign, under a reserved slug
+   (`campaign-draft-{campaign id}`), so it never shares a post's slug. Booked compares the post's title, description, tags
    and opening text with each open campaign's name, sponsor and brief, and
    answers only when one clearly fits. With no open campaign draft there is
    no model call.
+
+The action then claims the matched draft (`POST /content/{id}/claim-draft`).
+The claim is one conditional write on the server: it succeeds only while the
+draft is still the untouched placeholder for that campaign. If another post
+claimed it first, or someone edited or unlinked it, the server answers 409 and
+nothing is written. The action then starts again from step 1. It never writes
+over a draft it failed to claim.
 
 A claimed draft takes the post's slug, title and body and stays linked to its
 campaign, so later runs find it by slug. The PR summary comment names the

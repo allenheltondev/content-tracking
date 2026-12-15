@@ -69,6 +69,10 @@ export function createClient({ apiUrl, apiKey, fetchImpl = fetch }) {
         throw err;
       }
     },
+    // Takes the matched campaign draft for this post. The server refuses with
+    // a 409 when the draft is no longer an untouched placeholder (another post
+    // claimed it, or it was edited or unlinked); the caller looks again.
+    claimDraft(id, fields) { return call('POST', `/content/${id}/claim-draft`, fields); },
     createContent(fields) { return call('POST', '/content', fields); },
     updateContent(id, fields) { return call('PATCH', `/content/${id}`, fields); },
     startReview(id, platform) { return call('POST', `/content/${id}/reviews`, platform ? { platform } : undefined); },

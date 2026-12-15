@@ -378,6 +378,54 @@ export async function updateContent(tenantId, contentId, fields) {
   });
 }
 
+// Hands a campaign's empty placeholder draft to the post that fills it: sets
+// the post's slug, title and body in one conditional write. The condition is
+// the whole point. It holds only while the row is still the untouched
+// placeholder for the expected campaign (its reserved slug, a blog draft, no
+// body). The claim itself replaces the slug, so of two posts racing for one
+// placeholder exactly one wins and the other gets a 409, as does a claim on a
+// draft that was written into, unlinked, relinked or deleted in between.
+export async function claimCampaignDraft(tenantId, contentId, { campaignId, placeholderSlug, slug, title, contentMarkdown }) {
+  try {
+    const result = await ddb.send(new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: contentKey(tenantId, contentId),
+      UpdateExpression: "SET #slug = :slug, #title = :title, #body = :body, #updatedAt = :now",
+      ConditionExpression:
+        "attribute_exists(sk) AND #campaignId = :campaignId AND #slug = :placeholder"
+        + " AND #status = :draft AND #type = :blog"
+        + " AND (attribute_not_exists(#body) OR #body = :empty)",
+      ExpressionAttributeNames: {
+        "#slug": "slug",
+        "#title": "title",
+        "#body": "contentMarkdown",
+        "#updatedAt": "updatedAt",
+        "#campaignId": "campaignId",
+        "#status": "status",
+        "#type": "type",
+      },
+      ExpressionAttributeValues: {
+        ":slug": slug,
+        ":title": title,
+        ":body": contentMarkdown,
+        ":now": new Date().toISOString(),
+        ":campaignId": campaignId,
+        ":placeholder": placeholderSlug,
+        ":draft": "draft",
+        ":blog": "blog",
+        ":empty": "",
+      },
+      ReturnValues: "ALL_NEW",
+    }));
+    return result.Attributes;
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) {
+      throw new ConflictError(`Content ${contentId} is no longer an unclaimed draft for campaign ${campaignId}`);
+    }
+    throw err;
+  }
+}
+
 // Attaches an existing campaign to a content piece (the sponsorship hangs off
 // the content). Bidirectional and atomic: the content root gets `campaignId`
 // and the campaign row gets `contentId`/`tenantId`, guarded so neither side

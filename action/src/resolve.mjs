@@ -3,30 +3,55 @@
 //
 //   1. By slug: the record an earlier run created or claimed.
 //   2. Otherwise a campaign's waiting draft. Booked starts an empty draft with
-//      every new campaign, named after the campaign, so it never shares the
-//      post's slug. Booked matches the post to the open drafts by what it is
-//      about and answers only when one clearly fits.
+//      every new campaign under a reserved slug, so it never shares the post's
+//      slug. Booked matches the post to the open drafts by what it is about
+//      and answers only when one clearly fits. The post then claims the draft:
+//      one conditional write on the server that gives it the post's slug,
+//      title and body, so step 1 finds it from then on.
 //
 // Returns { record, match }. `record` is null when the post is new to Booked.
-// `match` is set only when a campaign draft was claimed on this run; the
-// caller must write the post's slug onto it so step 1 finds it next time.
+// `match` is set only when a campaign draft was claimed on this run.
+//
+// A claim can lose: another post took the draft first, or someone edited or
+// unlinked it after the match. The server answers 409 (or 404 when the draft
+// is gone) and nothing is written. The post is then looked up again from the
+// top, never written over the draft. The second look finds the record by slug
+// when a parallel run of the same post won, and otherwise matches among the
+// drafts that are still open.
 //
 // A matching error is not swallowed: carrying on would create the duplicate
 // this exists to prevent. The run is idempotent, so a re-run recovers.
 
 const EXCERPT_MAX = 4000;
+const MAX_ATTEMPTS = 3;
+
+const lostClaim = (err) => err?.status === 409 || err?.status === 404;
 
 export async function resolveContent(client, post) {
-  const existing = await client.findBySlug(post.slug);
-  if (existing) return { record: existing, match: null };
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const existing = await client.findBySlug(post.slug);
+    if (existing) return { record: existing, match: null };
 
-  const match = await client.matchDraft({
-    title: post.title,
-    slug: post.slug,
-    description: post.description,
-    tags: post.tags?.length ? post.tags : undefined,
-    excerpt: String(post.body ?? '').slice(0, EXCERPT_MAX),
-  });
-  if (!match) return { record: null, match: null };
-  return { record: { content_id: match.content_id, campaign_id: match.campaign_id }, match };
+    const match = await client.matchDraft({
+      title: post.title,
+      slug: post.slug,
+      description: post.description,
+      tags: post.tags?.length ? post.tags : undefined,
+      excerpt: String(post.body ?? '').slice(0, EXCERPT_MAX),
+    });
+    if (!match) return { record: null, match: null };
+
+    try {
+      const record = await client.claimDraft(match.content_id, {
+        campaign_id: match.campaign_id,
+        slug: post.slug,
+        title: post.title,
+        content_markdown: post.body,
+      });
+      return { record, match };
+    } catch (err) {
+      if (!lostClaim(err)) throw err;
+    }
+  }
+  throw new Error(`could not settle on a Booked record for "${post.slug}": each campaign draft it matched was taken first`);
 }

@@ -9,7 +9,6 @@ import PageHeader from '../components/PageHeader';
 import { CONTENT_STATUS_LABEL, contentStage, contentTypeLabel } from '../lib/content';
 import { parseList, slugify } from '../lib/text';
 import type {
-  Campaign,
   ContentSource,
   ContentStatus,
   ContentSummary,
@@ -64,11 +63,13 @@ export default function Content(): ReactElement {
   const loading = query.isPending || query.isFetchingNextPage;
   const error = query.error ? (query.error as Error).message : null;
 
-  // Best-effort, only to name the campaign behind a sponsored piece.
+  // Only to name the campaign behind a sponsored piece. Shares ['campaigns']
+  // with Home and Campaigns, so a failure must stay a failure in the cache.
   const campaignsQuery = useQuery({
     queryKey: ['campaigns'],
-    queryFn: () => listAllCampaigns(apiFetch).catch(() => ({ campaigns: [] as Campaign[] })),
+    queryFn: () => listAllCampaigns(apiFetch),
   });
+  const campaignsError = campaignsQuery.error ? (campaignsQuery.error as Error).message : null;
   const campaignNames = useMemo(
     () => new Map((campaignsQuery.data?.campaigns ?? []).map((c) => [c.campaign_id, c.name])),
     [campaignsQuery.data],
@@ -142,6 +143,9 @@ export default function Content(): ReactElement {
       </div>
 
       {error && <p className="form-error">Could not load content: {error}</p>}
+      {campaignsError && (
+        <p className="form-error">Could not load campaigns, so campaign names are missing: {campaignsError}</p>
+      )}
 
       {loading && content.length === 0 ? (
         <p className="text-muted-foreground">Loading…</p>

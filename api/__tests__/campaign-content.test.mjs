@@ -16,15 +16,15 @@ beforeEach(() => {
 
 describe("startCampaignContent", () => {
   test("creates a sponsored draft blog post named after the campaign and linked to it", async () => {
-    const campaign = { campaignId: "C1", name: "Acme: Spring Launch!" };
+    const campaign = { campaignId: "01HZXCAMPAIGN", name: "Acme: Spring Launch!" };
     const result = await startCampaignContent(TENANT, campaign);
     expect(createContent).toHaveBeenCalledWith(TENANT, {
       type: "blog",
       source: "sponsored",
       status: "draft",
       title: "Acme: Spring Launch!",
-      slug: "acme-spring-launch",
-      campaignId: "C1",
+      slug: "campaign-draft-01hzxcampaign",
+      campaignId: "01HZXCAMPAIGN",
     });
     expect(result).toEqual({ ...campaign, contentId: "K1" });
   });
@@ -34,9 +34,15 @@ describe("startCampaignContent", () => {
     expect(createContent.mock.calls[0][1].type).toBe("video");
   });
 
-  test("falls back to a campaign slug when the name has no letters or digits", async () => {
-    await startCampaignContent(TENANT, { campaignId: "01ABC", name: "🚀🚀" });
-    expect(createContent.mock.calls[0][1].slug).toBe("campaign-01abc");
+  // An existing post titled "Honeycomb Review" has the slug honeycomb-review.
+  // The placeholder must not take that slug, or the by-slug lookup would
+  // return the placeholder in place of the post.
+  test("never derives the slug from the campaign name, so it can't shadow a post with the same title", async () => {
+    await startCampaignContent(TENANT, { campaignId: "C1", name: "Honeycomb Review" });
+    await startCampaignContent(TENANT, { campaignId: "C2", name: "Honeycomb Review" });
+    const slugs = createContent.mock.calls.map(([, fields]) => fields.slug);
+    expect(slugs).toEqual(["campaign-draft-c1", "campaign-draft-c2"]);
+    expect(slugs).not.toContain("honeycomb-review");
   });
 
   test("returns the campaign unlinked when the piece can't be created", async () => {

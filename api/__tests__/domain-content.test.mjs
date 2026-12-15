@@ -14,6 +14,7 @@ const {
   findContentBySlug,
   listContentByTenant,
   updateContent,
+  claimCampaignDraft,
   deleteContent,
   attachCampaign,
   detachCampaign,
@@ -367,6 +368,90 @@ describe("domain/content", () => {
       err.name = "ConditionalCheckFailedException";
       mockSend.mockRejectedValue(err);
       await expect(updateContent(TENANT, "C1", { title: "x" })).rejects.toThrow(/Content C1 not found/);
+    });
+  });
+
+  describe("claimCampaignDraft", () => {
+    const CLAIM = {
+      campaignId: "K1",
+      placeholderSlug: "campaign-draft-k1",
+      slug: "building-with-acme",
+      title: "Building with Acme",
+      contentMarkdown: "The post.",
+    };
+
+    test("writes the post onto the row only while it is the untouched placeholder", async () => {
+      mockSend.mockResolvedValue({ Attributes: { contentId: "C1", slug: "building-with-acme" } });
+      const claimed = await claimCampaignDraft(TENANT, "C1", CLAIM);
+
+      const i = input(mockSend);
+      expect(i.Key).toEqual(contentKey(TENANT, "C1"));
+      expect(i.UpdateExpression).toBe("SET #slug = :slug, #title = :title, #body = :body, #updatedAt = :now");
+      expect(i.ConditionExpression).toBe(
+        "attribute_exists(sk) AND #campaignId = :campaignId AND #slug = :placeholder"
+        + " AND #status = :draft AND #type = :blog"
+        + " AND (attribute_not_exists(#body) OR #body = :empty)",
+      );
+      expect(i.ExpressionAttributeNames).toMatchObject({ "#body": "contentMarkdown", "#campaignId": "campaignId" });
+      expect(i.ExpressionAttributeValues).toMatchObject({
+        ":slug": "building-with-acme", ":title": "Building with Acme", ":body": "The post.",
+        ":campaignId": "K1", ":placeholder": "campaign-draft-k1", ":draft": "draft", ":blog": "blog", ":empty": "",
+      });
+      expect(claimed).toEqual({ contentId: "C1", slug: "building-with-acme" });
+    });
+
+    // Stands in for DynamoDB's conditional write: applies the same checks the
+    // ConditionExpression names against one stored row.
+    function conditionalStore(row) {
+      return async ({ input: i }) => {
+        const v = i.ExpressionAttributeValues;
+        const holds = row
+          && row.campaignId === v[":campaignId"]
+          && row.slug === v[":placeholder"]
+          && row.status === "draft"
+          && row.type === "blog"
+          && (row.contentMarkdown === undefined || row.contentMarkdown === "");
+        if (!holds) {
+          const err = new Error("conditional");
+          err.name = "ConditionalCheckFailedException";
+          throw err;
+        }
+        Object.assign(row, { slug: v[":slug"], title: v[":title"], contentMarkdown: v[":body"] });
+        return { Attributes: { ...row } };
+      };
+    }
+    const placeholder = (over = {}) => ({
+      contentId: "C1", campaignId: "K1", slug: "campaign-draft-k1", status: "draft", type: "blog", title: "Acme launch", ...over,
+    });
+
+    test("of two posts claiming the same placeholder, one wins and the other gets a conflict and writes nothing", async () => {
+      const row = placeholder();
+      mockSend.mockImplementation(conditionalStore(row));
+
+      const results = await Promise.allSettled([
+        claimCampaignDraft(TENANT, "C1", CLAIM),
+        claimCampaignDraft(TENANT, "C1", { ...CLAIM, slug: "other-post", title: "Other post", contentMarkdown: "Other." }),
+      ]);
+
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+      expect(results[1].reason).toMatchObject({ statusCode: 409 });
+      expect(row).toMatchObject({ slug: "building-with-acme", title: "Building with Acme", contentMarkdown: "The post." });
+    });
+
+    test.each([
+      ["was written into by hand", placeholder({ contentMarkdown: "Started writing." })],
+      ["was unlinked from the campaign", placeholder({ campaignId: undefined })],
+      ["was relinked to another campaign", placeholder({ campaignId: "K2" })],
+      ["is a video's slot", placeholder({ type: "video" })],
+      ["was deleted", null],
+    ])("refuses with a conflict when the draft %s", async (_why, row) => {
+      mockSend.mockImplementation(conditionalStore(row));
+      await expect(claimCampaignDraft(TENANT, "C1", CLAIM)).rejects.toMatchObject({ statusCode: 409 });
+    });
+
+    test("rethrows anything that is not a failed condition", async () => {
+      mockSend.mockRejectedValue(new Error("throttled"));
+      await expect(claimCampaignDraft(TENANT, "C1", CLAIM)).rejects.toThrow("throttled");
     });
   });
 

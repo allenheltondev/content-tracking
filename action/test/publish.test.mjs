@@ -19,6 +19,7 @@ function fakeClient(overrides = {}) {
   const base = {
     findBySlug: async () => null,
     matchDraft: async () => null,
+    claimDraft: async (id, f) => { calls.push(['claim', id, f]); return { content_id: id, campaign_id: f.campaign_id }; },
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
   };
@@ -189,9 +190,23 @@ test('publishPost fills a campaign draft for a post that skipped review, keeping
   assert.equal(res.created, false);
   assert.equal(res.contentId, 'C7');
   assert.equal(res.campaignName, 'Acme launch');
-  assert.deepEqual(calls[0].slice(0, 2), ['update', 'C7']);
+  assert.deepEqual(calls[0].slice(0, 2), ['claim', 'C7']);
+  assert.deepEqual(Object.keys(calls[0][2]).sort(), ['campaign_id', 'content_markdown', 'slug', 'title']);
   assert.equal(calls[0][2].slug, 'my-post');
-  assert.equal('source' in calls[0][2], false);
+  assert.deepEqual(calls[1].slice(0, 2), ['update', 'C7']);
+  assert.equal('source' in calls[1][2], false);
+});
+
+test('publishPost creates its own record when another post took the matched draft first', async () => {
+  const matches = [{ content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'r' }, null];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async () => { throw Object.assign(new Error('taken'), { status: 409 }); },
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+
+  assert.equal(res.created, true);
+  assert.deepEqual(calls.map((c) => c[0]), ['create']);
 });
 
 test('an update never sends source, so a sponsored record stays sponsored', () => {

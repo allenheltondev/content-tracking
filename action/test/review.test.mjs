@@ -7,6 +7,7 @@ function fakeClient(overrides = {}) {
   const base = {
     findBySlug: async () => null,
     matchDraft: async () => null,
+    claimDraft: async (id, f) => { calls.push(['claim', id, f]); return { content_id: id, campaign_id: f.campaign_id }; },
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
     startReview: async (id, platform) => { calls.push(['startReview', id, platform]); return { id: 'R1', status: 'pending' }; },
@@ -175,9 +176,76 @@ test('reviewPost claims a campaign draft when the slug is unknown, and gives it 
   const res = await reviewPost(client, post, { sleep: async () => {}, attempts: 5 });
 
   assert.deepEqual(asked[0], { title: post.title, slug: post.slug, description: 'd', tags: ['acme'], excerpt: 'b'.repeat(4000) });
-  assert.deepEqual(calls[0], ['update', 'C7', { content_markdown: post.body, title: post.title, slug: post.slug }]);
+  // The claim is the conditional write that carries the slug; the plain
+  // update after it never sets one.
+  assert.deepEqual(calls[0], ['claim', 'C7', { campaign_id: 'K1', slug: post.slug, title: post.title, content_markdown: post.body }]);
+  assert.deepEqual(calls[1], ['update', 'C7', { content_markdown: post.body, title: post.title }]);
   assert.equal(res.contentId, 'C7');
   assert.deepEqual(res.campaign, { claimed: true, name: 'Acme launch', reason: 'It covers Acme Topics.' });
+});
+
+const conflict = () => Object.assign(new Error('taken'), { status: 409 });
+
+// Two PR workflows match the same empty placeholder. The server lets one
+// claim through. The loser must look again and must not write onto C7.
+test('a post that loses the claim looks again and creates its own record without touching the draft', async () => {
+  const matches = [MATCH, null];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async (id) => { calls.push(['claim', id]); throw conflict(); },
+  });
+  const res = await reviewPost(client, { slug: 'second-post', title: 'Second', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(calls.map((c) => c[0]).slice(0, 2), ['claim', 'create']);
+  assert.equal(calls.some((c) => c[0] === 'update'), false);
+  assert.equal(res.contentId, 'C1');
+  assert.equal(res.campaign, null);
+});
+
+test('a post whose parallel run won the claim finds that record by slug on the second look', async () => {
+  const found = [null, { content_id: 'C7', campaign_id: 'K1' }];
+  const { client, calls } = fakeClient({
+    findBySlug: async () => found.shift(),
+    matchDraft: async () => MATCH,
+    claimDraft: async () => { throw conflict(); },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(calls[0], ['update', 'C7', { content_markdown: 'b', title: 'X' }]);
+  assert.deepEqual(res.campaign, { claimed: false });
+});
+
+test('a post that loses the claim can take another draft that is still open', async () => {
+  const OTHER = { content_id: 'C8', campaign_id: 'K2', campaign_name: 'Acme follow-up', reason: 'r' };
+  const matches = [MATCH, OTHER];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async (id, f) => {
+      if (id === 'C7') throw conflict();
+      calls.push(['claim', id, f]);
+      return { content_id: id, campaign_id: f.campaign_id };
+    },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(res.contentId, 'C8');
+  assert.equal(res.campaign.name, 'Acme follow-up');
+});
+
+test('reviewPost gives up after repeated lost claims and writes nothing', async () => {
+  const { client, calls } = fakeClient({ matchDraft: async () => MATCH, claimDraft: async () => { throw conflict(); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /could not settle on a Booked record/);
+  assert.equal(calls.length, 0);
+});
+
+test('a claim that fails for another reason is not retried', async () => {
+  let claims = 0;
+  const { client, calls } = fakeClient({
+    matchDraft: async () => MATCH,
+    claimDraft: async () => { claims += 1; throw Object.assign(new Error('boom'), { status: 500 }); },
+  });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /boom/);
+  assert.equal(claims, 1);
+  assert.equal(calls.length, 0);
 });
 
 test('reviewPost does not ask for a match once the slug resolves, and leaves the slug alone', async () => {

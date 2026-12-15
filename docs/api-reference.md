@@ -130,7 +130,9 @@ Create a campaign.
 
 A draft piece of content is created with the campaign and linked to it: a
 blog post named after the campaign, or a video when `deliverable_type` is
-`youtube`. It has no body. The response's `content_id` names it. If the
+`youtube`. It has no body, and its slug is the reserved placeholder
+`campaign-draft-{campaign id}` until a post claims it (see
+`POST /content/{contentId}/claim-draft`). The response's `content_id` names it. If the
 piece can't be created the campaign is still returned, with `content_id`
 null. `POST /campaigns/from-brief` and the MCP `create_campaign` tool do
 the same.
@@ -913,7 +915,8 @@ there is no content row. `204 No Content`.
 
 Finds the campaign draft a post should fill. Every new campaign starts an
 empty draft piece; this lets a CI hook land the real post on it instead of
-creating a second, unlinked piece. Read-only.
+creating a second, unlinked piece. Read-only. The caller takes the draft with
+`POST /content/{contentId}/claim-draft`.
 
 **Authentication:** Cognito or API key.
 
@@ -941,11 +944,39 @@ creating a second, unlinked piece. Read-only.
 }
 ```
 
-`match` is `null` when no draft clearly fits. Candidates are drafts with no
-body, linked to a campaign that is not completed, among the tenant's 100 most
-recent pieces (at most 10). A model compares the post with each campaign's
+`match` is `null` when no draft clearly fits. Candidates are blog drafts with
+no body that still carry their placeholder slug, among the tenant's 100 most
+recent pieces. Their campaign must have a blog deliverable and must not be
+completed. The first 10 that qualify go to the model. A model compares the post with each campaign's
 name, sponsor, dates and brief summary, and only a high-confidence pick is
 returned. With no candidates there is no model call. A model failure is `502`.
+
+### POST /content/{contentId}/claim-draft
+
+Gives a campaign's empty draft to the post that fills it. One conditional
+write sets the post's slug, title and body. Use it with the `content_id` and
+`campaign_id` that `POST /content/match-draft` returned.
+
+**Authentication:** Cognito or API key.
+
+**Request body:**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `campaign_id` | string | yes | The campaign the draft is expected to belong to |
+| `slug` | string | yes | kebab-case. The post's slug |
+| `title` | string | yes | 1-300 chars |
+| `content_markdown` | string | yes | Non-empty |
+
+**Response:** `200` with the updated content record.
+
+**Errors:** `409` when the piece is no longer an untouched placeholder for that
+campaign: another post claimed it, it has a body, it was unlinked or relinked,
+it is not a blog draft, or it no longer exists. Nothing is written. Look the
+post up again by slug, then match again.
+
+Slugs that start with `campaign-draft-` are reserved. This endpoint and
+`POST /content` reject them with `400`.
 
 ### POST /content/ask
 
