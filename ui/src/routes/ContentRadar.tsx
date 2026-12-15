@@ -1,11 +1,13 @@
 import type { ReactElement } from 'react';
 import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 import { VOICE_PLATFORMS, platformLabel } from '../api/voice';
 import ConfirmModal from '../components/ConfirmModal';
 import TagsInput from '../components/TagsInput';
 import { formatDate } from '../lib/format';
+import { startDraft } from '../lib/startDraft';
 import {
   addFeedSource,
   deleteFeedSource,
@@ -232,12 +234,53 @@ function IdeasView({ ideas }: { ideas: ContentIdeas }): ReactElement {
   );
 }
 
+// The working notes a draft starts with: the angle, why it matters now, the
+// voice note and the sources behind it.
+function angleNotes(angle: ContentAngle, backing: FeedItem[]): string {
+  const lines = ['## Notes', '', `**Angle:** ${angle.angle}`];
+  if (angle.rationale) lines.push('', `**Why now:** ${angle.rationale}`);
+  if (angle.on_voice_note) lines.push('', `**Keep it you:** ${angle.on_voice_note}`);
+  const links = backing
+    .map((it) => ({ title: it.title ?? it.link ?? '', href: safeHref(it.link) }))
+    .filter((it) => it.title);
+  if (links.length > 0) {
+    lines.push('', '**Sources:**', '', ...links.map((it) => (it.href ? `- [${it.title}](${it.href})` : `- ${it.title}`)));
+  }
+  return lines.join('\n');
+}
+
 // One content angle, with the real resources backing it. `angle.sources` are
 // 1-indexed into `items`, so each citation resolves to the actual article.
 function AngleCard({ angle, items }: { angle: ContentAngle; items: FeedItem[] }): ReactElement {
   const backing = angle.sources
     .map((n) => items[n - 1])
     .filter((it): it is FeedItem => Boolean(it));
+
+  const apiFetch = useApiFetch();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+
+  // Turns the angle into a draft blog post: the angle and its sources become
+  // working notes in the body, so the idea is not lost on the way to writing.
+  const start = async (): Promise<void> => {
+    setStarting(true);
+    setStartError(null);
+    try {
+      const created = await startDraft(apiFetch, {
+        type: 'blog',
+        title: angle.title,
+        description: angle.angle,
+        body: angleNotes(angle, backing),
+      });
+      void queryClient.invalidateQueries({ queryKey: ['content'] });
+      navigate(`/content/${created.content_id}`);
+    } catch (err) {
+      setStartError((err as Error).message);
+      setStarting(false);
+    }
+  };
 
   return (
     <li className="card card-body space-y-2">
@@ -262,6 +305,16 @@ function AngleCard({ angle, items }: { angle: ContentAngle; items: FeedItem[] })
           <span className="font-medium text-foreground">Keep it you:</span> {angle.on_voice_note}
         </p>
       )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void start()} disabled={starting}>
+          {starting ? 'Starting…' : 'Start a draft'}
+        </button>
+        <Link to={`/compose?topic=${encodeURIComponent(angle.title)}`} className="btn-link text-sm">
+          Compose a post about it
+        </Link>
+      </div>
+      {startError && <p className="form-error">{startError}</p>}
 
       <div className="border-t border-border pt-2">
         {backing.length > 0 ? (

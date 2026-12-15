@@ -1,4 +1,4 @@
-import { createBrowserRouter, redirect } from 'react-router-dom';
+import { createBrowserRouter, Navigate, redirect } from 'react-router-dom';
 import App from './App';
 import ProtectedRoute from './auth/ProtectedRoute';
 import Home from './routes/Home';
@@ -18,7 +18,6 @@ import Content from './routes/Content';
 import ContentDetail from './routes/ContentDetail';
 import Calendar from './routes/Calendar';
 import Compose from './routes/Compose';
-import Voice from './routes/Voice';
 import ContentRadar from './routes/ContentRadar';
 import MediaKit from './routes/MediaKit';
 import Profile from './routes/Profile';
@@ -85,7 +84,8 @@ export const router = createBrowserRouter([
       // page, where the assistant is one click away.
       { path: 'ask', loader: () => redirect('/') },
       { path: 'compose', element: <Compose /> },
-      { path: 'voice', element: <Voice /> },
+      // Voice lives in Settings now; old links still land on it.
+      { path: 'voice', element: <Navigate to="/settings?tab=voice" replace /> },
       { path: 'content-radar', element: <ContentRadar /> },
       { path: 'media-kit', element: <MediaKit /> },
       { path: 'profile', element: <Profile /> },

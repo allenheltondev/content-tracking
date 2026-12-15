@@ -35,7 +35,8 @@ function formatFor(platform: string): VoiceFormat {
   return platform === 'blog' ? 'blog' : 'social';
 }
 
-export default function Voice(): ReactElement {
+// `embedded` drops the page title when Voice renders as a Settings tab.
+export default function Voice({ embedded = false }: { embedded?: boolean }): ReactElement {
   const apiFetch = useApiFetch();
   const [selected, setSelected] = useState<string | null>(null);
 
@@ -50,7 +51,7 @@ export default function Voice(): ReactElement {
   return (
     <section className="space-y-6 max-w-3xl">
       <header>
-        <h1 className="text-2xl font-semibold text-foreground">Voice</h1>
+        {!embedded && <h1 className="text-2xl font-semibold text-foreground">Voice</h1>}
         <p className="text-sm text-muted-foreground">
           A living model of how you write, learned from your published posts and weighted toward your
           most recent work. Use it to draft in your voice, and check whether anything already sounds like you.

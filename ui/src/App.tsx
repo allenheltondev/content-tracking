@@ -45,7 +45,6 @@ const NAV: ReadonlyArray<{ label: string; to: string; section?: string }> = [
   { label: 'Calendar', to: '/calendar', section: 'Content' },
   { label: 'Content Radar', to: '/content-radar', section: 'Writing' },
   { label: 'Compose', to: '/compose', section: 'Writing' },
-  { label: 'Voice', to: '/voice', section: 'Writing' },
   { label: 'Campaigns', to: '/campaigns', section: 'Sponsorships' },
   { label: 'Sponsors', to: '/vendors', section: 'Sponsorships' },
   { label: 'Revenue', to: '/revenue', section: 'Sponsorships' },

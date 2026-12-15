@@ -2,7 +2,7 @@ import type { CampaignDetailResponse } from '../api/types';
 import { daysUntil, formatMoney } from './format';
 
 // The campaign workspace's sections, in the order the work happens.
-export type CampaignTab = 'overview' | 'brief' | 'draft' | 'posts' | 'results';
+export type CampaignTab = 'deal' | 'brief' | 'draft' | 'promotion' | 'results';
 
 export interface CampaignNextStep {
   // Where the campaign stands, in a sentence.
@@ -24,7 +24,7 @@ export function campaignNextStep(bundle: CampaignDetailResponse): CampaignNextSt
 
   if (campaign.status === 'completed') {
     if (owed) {
-      return { text: `Delivered. ${owed} is not marked paid.`, action: { label: 'Open payout', tab: 'overview' } };
+      return { text: `Delivered. ${owed} is not marked paid.`, action: { label: 'Open payout', tab: 'deal' } };
     }
     return {
       text: payout ? 'Delivered and paid.' : 'Delivered.',
@@ -41,19 +41,19 @@ export function campaignNextStep(bundle: CampaignDetailResponse): CampaignNextSt
     }
     return {
       text: `The draft is in. Add the ${noun}'s URL once it is live.`,
-      action: { label: 'Add the URL', tab: 'posts' },
+      action: { label: 'Add the URL', tab: 'promotion' },
     };
   }
 
   if (tracked === 0) {
     return {
       text: `The ${noun} is live. Track the social posts that promote it.`,
-      action: { label: 'Add posts', tab: 'posts' },
+      action: { label: 'Add posts', tab: 'promotion' },
     };
   }
 
   if (campaign.status === 'monitoring' && owed) {
-    return { text: `Watching results. ${owed} is not marked paid.`, action: { label: 'Open payout', tab: 'overview' } };
+    return { text: `Watching results. ${owed} is not marked paid.`, action: { label: 'Open payout', tab: 'deal' } };
   }
 
   const postCount = `${tracked} post${tracked === 1 ? '' : 's'} tracked`;

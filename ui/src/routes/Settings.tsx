@@ -1,4 +1,6 @@
 import type { ReactElement } from 'react';
+import TabButton from '../components/TabButton';
+import Voice from './Voice';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -39,11 +41,12 @@ import type {
   CrosspostPlatformUpdate,
 } from '../api/types';
 
-type SettingsTab = 'integrations' | 'crosspost' | 'extension' | 'api';
+type SettingsTab = 'integrations' | 'voice' | 'crosspost' | 'extension' | 'api';
 
 const TAB_PARAM = 'tab';
 
 function parseTab(value: string | null): SettingsTab {
+  if (value === 'voice') return 'voice';
   if (value === 'crosspost') return 'crosspost';
   if (value === 'extension') return 'extension';
   if (value === 'api') return 'api';
@@ -74,9 +77,14 @@ export default function Settings(): ReactElement {
 
       <nav className="border-b border-border flex gap-1" aria-label="Settings sections">
         <TabButton
-          label="Integrations"
+          label="Site & analytics"
           active={activeTab === 'integrations'}
           onClick={() => selectTab('integrations')}
+        />
+        <TabButton
+          label="Voice"
+          active={activeTab === 'voice'}
+          onClick={() => selectTab('voice')}
         />
         <TabButton
           label="Cross-posting"
@@ -96,35 +104,11 @@ export default function Settings(): ReactElement {
       </nav>
 
       {activeTab === 'integrations' && <IntegrationsTab />}
+      {activeTab === 'voice' && <Voice embedded />}
       {activeTab === 'crosspost' && <CrosspostTab />}
       {activeTab === 'extension' && <ExtensionTab />}
       {activeTab === 'api' && <ApiKeysTab />}
     </section>
-  );
-}
-
-function TabButton({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={active ? 'page' : undefined}
-      className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-        active
-          ? 'border-primary-600 text-primary-700'
-          : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-      }`}
-    >
-      {label}
-    </button>
   );
 }
 

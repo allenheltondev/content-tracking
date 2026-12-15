@@ -1,6 +1,6 @@
 import type { FormEvent, ReactElement } from 'react';
 import { useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 import {
@@ -36,6 +36,8 @@ import type {
   UpdateContentParams,
 } from '../api/types';
 import Markdown from '../components/MarkdownLazy';
+import Modal from '../components/Modal';
+import TabButton from '../components/TabButton';
 import ContentReview from '../components/review/ContentReview';
 import { parseList } from '../lib/text';
 import { formatTimestamp } from '../lib/format';
@@ -43,6 +45,16 @@ import { formatTimestamp } from '../lib/format';
 const CONTENT_STATUSES: ContentStatus[] = ['draft', 'scheduled', 'published', 'archived'];
 const CONTENT_TYPES: ContentType[] = ['blog', 'social', 'video'];
 const CONTENT_SOURCES: ContentSource[] = ['owned', 'sponsored'];
+
+// The page's sections, in the order the work happens: write the piece, put
+// it out, see how it did. Distribute is cross-posting, which only blog posts
+// have.
+type ContentTab = 'write' | 'distribute' | 'results';
+const TAB_LABELS: Record<ContentTab, string> = {
+  write: 'Write',
+  distribute: 'Distribute',
+  results: 'Results',
+};
 
 // Detail view for a single piece of content — the app's central object. Shows
 // the rendered body, its metadata, the sponsorship (campaign) hanging off it
@@ -55,6 +67,22 @@ export default function ContentDetail(): ReactElement {
   const queryClient = useQueryClient();
 
   const [editing, setEditing] = useState(false);
+  const [asking, setAsking] = useState(false);
+
+  // The active tab lives in ?tab= so it can be linked to and survives a
+  // reload. Anything unknown, or unavailable for this piece, is Write.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectTab = (tab: ContentTab): void => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (tab === 'write') next.delete('tab');
+        else next.set('tab', tab);
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   const query = useQuery({
     queryKey: ['content', contentId],
@@ -78,6 +106,10 @@ export default function ContentDetail(): ReactElement {
   if (loading) return <p className="text-muted-foreground">Loading…</p>;
   if (error) return <p className="form-error">Could not load content: {error}</p>;
   if (!content) return <p className="text-muted-foreground">Not found.</p>;
+
+  const tabs: ContentTab[] = content.type === 'blog' ? ['write', 'distribute', 'results'] : ['write', 'results'];
+  const tabParam = searchParams.get('tab') as ContentTab | null;
+  const activeTab: ContentTab = tabParam && tabs.includes(tabParam) ? tabParam : 'write';
 
   return (
     <section className="space-y-8">
@@ -130,6 +162,7 @@ export default function ContentDetail(): ReactElement {
               content={content}
               apiFetch={apiFetch}
               onEdit={() => setEditing(true)}
+              onAsk={() => setAsking(true)}
               onChanged={applyContent}
               onDeleted={() => {
                 queryClient.removeQueries({ queryKey: ['content', contentId] });
@@ -140,33 +173,47 @@ export default function ContentDetail(): ReactElement {
 
             <ContentSponsorship content={content} onChanged={applyContent} />
 
-            {content.content_markdown ? (
-              <article className="card card-body text-sm">
-                <Markdown>{content.content_markdown}</Markdown>
-              </article>
-            ) : (
-              <p className="text-sm text-muted-foreground">This piece has no stored body.</p>
+            <nav className="border-b border-border flex gap-1 overflow-x-auto" aria-label="Content sections">
+              {tabs.map((tab) => (
+                <TabButton key={tab} label={TAB_LABELS[tab]} active={activeTab === tab} onClick={() => selectTab(tab)} />
+              ))}
+            </nav>
+
+            {activeTab === 'write' && (
+              <>
+                {content.content_markdown ? (
+                  <article className="card card-body text-sm">
+                    <Markdown>{content.content_markdown}</Markdown>
+                  </article>
+                ) : (
+                  <p className="text-sm text-muted-foreground">This piece has no body yet. Edit it to add one.</p>
+                )}
+
+                {content.content_markdown && (
+                  <ContentReview
+                    contentId={content.content_id}
+                    body={content.content_markdown}
+                    onBodyChange={(b) => {
+                      queryClient.setQueryData<Content>(['content', contentId], (c) =>
+                        c ? { ...c, content_markdown: b } : c,
+                      );
+                    }}
+                  />
+                )}
+              </>
             )}
 
-            {content.content_markdown && (
-              <ContentReview
-                contentId={content.content_id}
-                body={content.content_markdown}
-                onBodyChange={(b) => {
-                  queryClient.setQueryData<Content>(['content', contentId], (c) =>
-                    c ? { ...c, content_markdown: b } : c,
-                  );
-                }}
-              />
-            )}
-
-            {content.type === 'blog' && (
+            {activeTab === 'distribute' && (
               <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
             )}
 
-            <ContentAnalyticsSection contentId={content.content_id} apiFetch={apiFetch} />
+            {activeTab === 'results' && (
+              <ContentAnalyticsSection contentId={content.content_id} apiFetch={apiFetch} />
+            )}
 
-            <AskPanel contentId={content.content_id} apiFetch={apiFetch} />
+            <Modal open={asking} title="Ask about this piece" size="md" onClose={() => setAsking(false)}>
+              {asking && <AskPanel contentId={content.content_id} apiFetch={apiFetch} />}
+            </Modal>
           </>
         )}
       </div>
@@ -290,11 +337,12 @@ function EditContentForm({
 }
 
 function ActionsRow({
-  content, apiFetch, onEdit, onChanged, onDeleted,
+  content, apiFetch, onEdit, onAsk, onChanged, onDeleted,
 }: {
   content: Content;
   apiFetch: ReturnType<typeof useApiFetch>;
   onEdit: () => void;
+  onAsk: () => void;
   onChanged: (c: Content) => void;
   onDeleted: () => void;
 }): ReactElement {
@@ -361,6 +409,7 @@ function ActionsRow({
           </select>
         </label>
         <button type="button" className="btn btn-secondary btn-sm" onClick={onEdit}>Edit</button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={onAsk}>Ask</button>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void saveToVoice()} disabled={saveState !== 'idle'}>
           {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved to voice ✓' : 'Save to voice'}
         </button>
@@ -434,7 +483,8 @@ export function ContentCrosspostPanel({ contentId, apiFetch }: { contentId: stri
             readiness={settings.data?.platforms[platform] ?? null}
             settingsUnknown={Boolean(settings.error)}
             loading={settings.isPending || analytics.isPending}
-            returnTo={location.pathname}
+            // Keep ?tab= so the way back from Settings lands on this tab.
+            returnTo={`${location.pathname}${location.search}`}
           />
         ))}
       </ul>
@@ -818,8 +868,7 @@ function AskPanel({ contentId, apiFetch }: { contentId: string; apiFetch: Return
   };
 
   return (
-    <form onSubmit={submit} className="card card-body space-y-3">
-      <h2 className="text-lg font-semibold text-foreground">Ask about this piece</h2>
+    <form onSubmit={submit} className="space-y-3">
       <div className="flex gap-2">
         <input
           className="input"

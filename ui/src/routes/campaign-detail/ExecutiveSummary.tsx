@@ -4,7 +4,7 @@ import { Line, LineChart, ResponsiveContainer } from 'recharts';
 import type { Campaign, CampaignAnalyticsResponse, WebAnalyticsResponse } from '../../api/types';
 import { formatDateRange } from '../../lib/format';
 
-// Overview-tab executive summary: headline tiles, payout/timeline
+// Deal-tab executive summary: headline tiles, payout/timeline
 // digests, and the clicks sparkline.
 
 export function ExecutiveSummary({

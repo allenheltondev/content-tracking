@@ -11,7 +11,7 @@ import VendorSelect from '../../components/VendorSelect';
 import { titleCase } from '../../lib/format';
 import { useSponsorName } from '../../lib/useSponsorName';
 
-// Inline field editors for the Overview tab. Each one autosaves through
+// Inline field editors for the Deal tab. Each one autosaves through
 // PATCH /campaigns/:id and reports through the shared SaveIndicator.
 
 interface EditScaffoldProps {
