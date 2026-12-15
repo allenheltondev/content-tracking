@@ -547,19 +547,32 @@ Example success body:
 
 ## Social posts
 
-Social posts are the actual published posts on a platform (the tweet, the
-LinkedIn update, the Instagram post) — distinct from the short [Links](#links)
-the stack mints for click tracking. They're registered against a campaign
-and live under the campaign partition. The Booked Chrome extension reads the
-post URLs for active campaigns and writes captured engagement metrics back
-via `PUT .../analytics`.
+Social posts are the posts on a platform that promote a campaign (the tweet,
+the LinkedIn update, the Instagram post) — distinct from the short
+[Links](#links) the stack mints for click tracking. They're registered
+against a campaign and live under the campaign partition.
 
-`GET /campaigns/{campaignId}` includes a `social_posts` array alongside
-`links` and `brief`.
+One record follows a post from draft to live:
+
+- **Draft**: it has its wording (`text`, and an optional `title`) and no
+  `url`. `status` is `draft`. The [draft review](#draft-review) shows every
+  social post that has `text` to the sponsor, and edits made there change
+  this record.
+- **Live**: it has the `url` it was published at. `status` is `live`. The
+  Booked Chrome extension reads the URLs of live posts for active campaigns
+  and writes captured engagement back via `PUT .../analytics`. A live post
+  keeps its `text` if it had any.
+
+Everything that measures engagement (reports, insights, the extension feeds,
+`social_posts` in the campaign response) sees live posts only.
+
+`GET /campaigns/{campaignId}` includes a `social_posts` array (live) and a
+`social_drafts` array (not yet published) alongside `links` and `brief`.
 
 ### POST /campaigns/{campaignId}/social-posts
 
-Register a social post on a campaign.
+Add a social post to a campaign: a live one by its `url`, a draft by its
+`text`, or both at once.
 
 **Authentication:** Cognito.
 
@@ -567,8 +580,10 @@ Register a social post on a campaign.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `url` | string | yes | The post's public URL, http or https, <=2048 chars |
-| `platform` | enum | no | `twitter` \| `linkedin` \| `instagram`. Inferred from the URL host when omitted |
+| `url` | string | `url` or `text` | The post's public URL, http or https, <=2048 chars |
+| `text` | string | `url` or `text` | The post's wording, <=10000 chars |
+| `title` | string | no | A label for the post, <=100 chars. The review shows the platform name when there is none |
+| `platform` | enum | no | `twitter` \| `linkedin` \| `instagram` \| `bluesky`. Inferred from the URL host when omitted. Optional for a draft |
 | `notes` | string | no | <=1000 chars |
 
 **Responses:**
@@ -584,8 +599,11 @@ Example success body:
 {
   "campaign_id": "01HZX7P1F0Q3WJX5T2J9C8R6KT",
   "post_id": "01J0A2B3C4D5E6F7G8H9JKMNPQ",
+  "status": "live",
   "platform": "twitter",
   "url": "https://x.com/you/status/1790000000000000001",
+  "title": null,
+  "text": null,
   "notes": null,
   "analytics": null,
   "last_fetched": null,
@@ -599,7 +617,8 @@ Example success body:
 
 ### GET /campaigns/{campaignId}/social-posts
 
-List the social posts registered on a campaign, oldest first.
+List the live social posts on a campaign, oldest first. Add `?drafts=true`
+to include the ones that are not published yet.
 
 **Authentication:** Cognito.
 
@@ -643,9 +662,34 @@ Example:
 
 ---
 
+### PATCH /campaigns/{campaignId}/social-posts/{postId}
+
+Change a social post. Adding `url` is what takes a draft live.
+
+**Authentication:** Cognito.
+
+**Request body:** at least one of:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `url` | string | The URL the post was published at. Cannot be cleared |
+| `text` | string \| null | The post's wording. `null` removes it, which also takes it out of the draft review |
+| `title` | string \| null | |
+| `platform` | enum | Inferred from a new `url` when omitted |
+| `notes` | string \| null | |
+
+**Responses:**
+
+- `200 OK` - [SocialPost](#socialpost-object).
+- `400 Bad Request` - validation failure, or a `url` that names no platform on a post that has none.
+- `404 Not Found` - post does not exist under this campaign.
+
+---
+
 ### DELETE /campaigns/{campaignId}/social-posts/{postId}
 
-Remove a tracked social post.
+Remove a social post, draft or live. Its feedback in the draft review is
+dropped the next time the review is saved.
 
 **Authentication:** Cognito.
 
@@ -2043,7 +2087,17 @@ sender, through a `Send Email v2` event on the default bus.
   and future edits to these drafts while the link is active. Detaching the
   piece permanently invalidates the link, even if the same piece is relinked.
 - `post` saves a social draft with `title` and `text`. Include `draftId` to edit.
+  A social draft is the campaign's [social post](#social-posts) record: a new
+  one is created on the campaign with no `url`, and an edit changes the
+  record's `text`.
 - `deletePost` removes a social draft by `draftId` together with its feedback.
+  A draft is deleted. A post that is already live keeps its record and
+  metrics and loses only its `text`.
+
+The review's `drafts` are the campaign's piece of content followed by every
+social post on the campaign that has `text`, oldest first. Each social draft
+carries its `url` (`null` until it is live). A write is refused with `409` if
+a social post's wording changed elsewhere after the review was loaded.
   `clearClosed` permanently removes closed threads to reclaim storage.
 - `reply` takes `threadId` and `text`. Use `resolve` for a comment or
   `accept` / `reject` for a suggestion with the same `threadId`.
@@ -2219,8 +2273,11 @@ This document will be updated as those routes land.
 | --- | --- | --- |
 | `campaign_id` | string | |
 | `post_id` | string | ULID |
-| `platform` | enum | `twitter` \| `linkedin` \| `instagram` |
-| `url` | string | The post's public URL |
+| `status` | enum | `draft` (no `url` yet) \| `live` |
+| `platform` | enum \| null | `twitter` \| `linkedin` \| `instagram` \| `bluesky`. `null` only on a draft that has not named one |
+| `url` | string \| null | The post's public URL. `null` on a draft |
+| `title` | string \| null | |
+| `text` | string \| null | The post's wording, shown in the draft review |
 | `notes` | string \| null | |
 | `analytics` | object<string,number> \| null | Captured engagement, e.g. `{ "likes": 50, "reposts": 7 }`. `null` until first capture |
 | `last_fetched` | string (date-time) \| null | Server timestamp of the most recent analytics write |

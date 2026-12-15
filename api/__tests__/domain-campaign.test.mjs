@@ -109,12 +109,15 @@ describe("domain/campaign", () => {
       mockSend.mockResolvedValue({
         Items: [
           { pk: "CAMPAIGN#C1", sk: "METADATA", campaignId: "C1", name: "x", status: "monitoring", createdAt: "2026-01-01" },
-          { pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P1", entity: "SocialPost", postId: "P1", createdAt: "2026-05-01T00:00:00.000Z" },
+          { pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P1", entity: "SocialPost", postId: "P1", url: "https://x.com/a/status/1", createdAt: "2026-05-01T00:00:00.000Z" },
+          { pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P2", entity: "SocialPost", postId: "P2", text: "not out yet", createdAt: "2026-05-02T00:00:00.000Z" },
           { pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P1#SNAPSHOT#2026-05-27", entity: "SocialPostSnapshot", postId: "P1", snapshotDate: "2026-05-27" },
           { pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P1#SNAPSHOT#2026-05-28", entity: "SocialPostSnapshot", postId: "P1", snapshotDate: "2026-05-28" },
         ],
       });
-      const { socialPosts } = await getCampaignWithLinks("C1");
+      const { socialPosts, socialDrafts } = await getCampaignWithLinks("C1");
+      // A post with no url is a draft, kept apart from the ones that can be measured.
+      expect(socialDrafts.map((p) => p.postId)).toEqual(["P2"]);
       expect(socialPosts.length).toBe(1);
       expect(socialPosts[0].postId).toBe("P1");
       expect(socialPosts[0].entity).toBe("SocialPost");

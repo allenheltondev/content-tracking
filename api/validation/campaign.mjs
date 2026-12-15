@@ -42,7 +42,7 @@ const VALID_STATUSES = new Set(CAMPAIGN_STATUSES);
 // by GET /campaigns/{campaignId} and the MCP get_campaign tool. Children are
 // ordered oldest first.
 export function formatCampaignDetail(
-  { metadata, links, socialPosts, contentPosts, brief, draft },
+  { metadata, links, socialPosts, socialDrafts = [], contentPosts, brief, draft },
   { briefDownloadUrl = null } = {},
 ) {
   const byCreated = (a, b) => a.created_at.localeCompare(b.created_at);
@@ -50,6 +50,8 @@ export function formatCampaignDetail(
     campaign: formatCampaign(metadata),
     links: links.map((l) => formatLink(l)).sort(byCreated),
     social_posts: socialPosts.map(formatSocialPost).sort(byCreated),
+    // Social posts written but not yet published: no url, so no engagement.
+    social_drafts: socialDrafts.map(formatSocialPost).sort(byCreated),
     content_posts: contentPosts.map(formatContentPost).sort(byCreated),
     brief: brief ? formatBrief(brief, briefDownloadUrl) : null,
     draft: draft ? formatDraft(draft) : null,

@@ -7,12 +7,16 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { ulid } from "ulid";
 import { TABLE_NAME, ddb, isConditionalCheckFailed } from "../services/ddb.mjs";
-import { NotFoundError } from "../services/errors.mjs";
+import { BadRequestError, NotFoundError } from "../services/errors.mjs";
 import { findCampaign, listActiveCampaigns, listCampaignsByStatus } from "./campaign.mjs";
 import { listCampaignLinks } from "./link.mjs";
 
 // SocialPost records:
 //   pk = CAMPAIGN#{campaignId}, sk = SOCIALPOST#{postId}
+// One record follows a post from its first draft to the live post. `text`
+// (and an optional `title`) is its wording, which the shared draft review
+// shows to the sponsor. `url` is set once it is published; a post without
+// one is a draft and is left out of everything that measures engagement.
 // They sit under the campaign partition (like Links) so they ride along on
 // the getCampaignWithLinks Query and never appear in any "list all" view.
 // No GSI1 keys for the same reason.
@@ -23,7 +27,10 @@ import { listCampaignLinks } from "./link.mjs";
 // we can render per-day charts later. Same-day rewrites are intentional —
 // only the last write of the day is kept.
 
-function socialPostKey(campaignId, postId) {
+// A post is live once it has the url it was published at.
+export const isLiveSocialPost = (row) => typeof row.url === "string" && row.url.length > 0;
+
+export function socialPostKey(campaignId, postId) {
   return { pk: `CAMPAIGN#${campaignId}`, sk: `SOCIALPOST#${postId}` };
 }
 
@@ -49,11 +56,11 @@ export async function createSocialPost(campaignId, fields) {
     entity: "SocialPost",
     campaignId,
     postId,
-    platform: fields.platform,
-    url: fields.url,
     createdAt,
   };
-  if (fields.notes) item.notes = fields.notes;
+  for (const field of ["platform", "url", "title", "text", "notes"]) {
+    if (fields[field]) item[field] = fields[field];
+  }
 
   await ddb.send(new PutCommand({
     TableName: TABLE_NAME,
@@ -64,13 +71,16 @@ export async function createSocialPost(campaignId, fields) {
   return item;
 }
 
-export async function listSocialPosts(campaignId) {
+// The campaign's live posts: the ones with a url, which is every post that
+// can have engagement. `drafts: true` returns the unpublished ones as well.
+export async function listSocialPosts(campaignId, { drafts = false, consistent = false } = {}) {
   // begins_with(sk, "SOCIALPOST#") also matches per-day snapshot rows
   // (sk = SOCIALPOST#{postId}#SNAPSHOT#{date}), so filter to the post
   // entity to keep snapshots out of post listings.
   const result = await ddb.send(new QueryCommand({
     TableName: TABLE_NAME,
     KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ConsistentRead: consistent,
     FilterExpression: "#entity = :entity",
     ExpressionAttributeNames: { "#entity": "entity" },
     ExpressionAttributeValues: {
@@ -79,7 +89,50 @@ export async function listSocialPosts(campaignId) {
       ":entity": "SocialPost",
     },
   }));
-  return result.Items ?? [];
+  const items = result.Items ?? [];
+  return drafts ? items : items.filter(isLiveSocialPost);
+}
+
+// Changes a post's url, wording, platform or notes. A null value removes the
+// field. Adding the url takes a draft live. `needsPlatform` (from
+// validateSocialPostUpdate) says the new url names no platform, so the post
+// must already have one: a live post is always on a known platform.
+export async function updateSocialPost(campaignId, postId, { needsPlatform, ...fields }) {
+  if (needsPlatform) {
+    const existing = await findSocialPost(campaignId, postId);
+    if (!existing) throw new NotFoundError("SocialPost", postId);
+    if (!existing.platform) throw new BadRequestError("could not infer platform from url; pass platform");
+  }
+  const changes = { ...fields, updatedAt: new Date().toISOString() };
+  const names = {};
+  const values = {};
+  const set = [];
+  const remove = [];
+  for (const [field, value] of Object.entries(changes)) {
+    names[`#${field}`] = field;
+    if (value === null) remove.push(`#${field}`);
+    else {
+      values[`:${field}`] = value;
+      set.push(`#${field} = :${field}`);
+    }
+  }
+  try {
+    const result = await ddb.send(new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: socialPostKey(campaignId, postId),
+      UpdateExpression: `SET ${set.join(", ")}${remove.length ? ` REMOVE ${remove.join(", ")}` : ""}`,
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+      ConditionExpression: "attribute_exists(sk)",
+      ReturnValues: "ALL_NEW",
+    }));
+    return result.Attributes;
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) {
+      throw new NotFoundError("SocialPost", postId);
+    }
+    throw err;
+  }
 }
 
 export async function findSocialPost(campaignId, postId) {

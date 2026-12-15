@@ -85,6 +85,7 @@ describe("mcp transport", () => {
       "update_campaign_link",
       "update_campaign_payout",
       "update_campaign_status",
+      "update_social_post",
       "update_vendor",
     ]);
   });

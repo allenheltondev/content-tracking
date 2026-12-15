@@ -117,11 +117,15 @@ export async function getCampaignWithLinks(campaignId) {
   // SocialPost / ContentPost daily snapshots also live under
   // sk = {SOCIAL|CONTENT}POST#{postId}#SNAPSHOT#{date}, so a startsWith
   // filter would sweep them in. Match on entity instead.
-  const socialPosts = items.filter((it) => it.entity === "SocialPost");
+  // A social post with no url is a draft. It is kept apart so everything that
+  // measures or reports on posts sees only the live ones.
+  const allSocialPosts = items.filter((it) => it.entity === "SocialPost");
+  const socialPosts = allSocialPosts.filter((it) => typeof it.url === "string" && it.url.length > 0);
+  const socialDrafts = allSocialPosts.filter((it) => !socialPosts.includes(it));
   const contentPosts = items.filter((it) => it.entity === "ContentPost");
   const brief = items.find((it) => it.sk === "BRIEF") ?? null;
   const draft = items.find((it) => it.sk === "DRAFT") ?? null;
-  return { metadata, links, socialPosts, contentPosts, brief, draft };
+  return { metadata, links, socialPosts, socialDrafts, contentPosts, brief, draft };
 }
 
 export async function findCampaign(campaignId) {

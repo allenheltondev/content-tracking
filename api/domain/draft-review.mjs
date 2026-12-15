@@ -4,6 +4,28 @@ import { ConflictError, NotFoundError } from "../services/errors.mjs";
 import { tenantPartition } from "./blog.mjs";
 import { campaignKey } from "./campaign.mjs";
 import { contentKey, findContent } from "./content.mjs";
+import { listSocialPosts, socialPostKey } from "./social-post.mjs";
+
+const PLATFORM_TITLES = { twitter: "X", linkedin: "LinkedIn", instagram: "Instagram", bluesky: "Bluesky" };
+
+// The campaign's social posts that have wording, as the review shows them.
+// `stored` is the record as read, which saveReview compares against. A post
+// the review held itself before social posts kept their own wording has no
+// record yet (`stored` undefined); the next save gives it one.
+function reviewPosts(row, socialPosts) {
+  const posts = socialPosts
+    .filter((post) => typeof post.text === "string")
+    .sort((a, b) => a.postId.localeCompare(b.postId))
+    .map((post) => ({
+      id: post.postId,
+      title: post.title ?? PLATFORM_TITLES[post.platform] ?? "Social post",
+      text: post.text,
+      url: post.url ?? null,
+      stored: post,
+    }));
+  const known = new Set(socialPosts.map((post) => post.postId));
+  return [...posts, ...(row.posts ?? []).filter((post) => !known.has(post.id)).map((post) => ({ ...post, url: null }))];
+}
 
 function reviewKey(tenantId, campaignId, contentId) {
   return { pk: tenantPartition(tenantId), sk: `CONTENT#${contentId}#DRAFTREVIEW#${campaignId}` };
@@ -90,18 +112,65 @@ export async function loadReview(campaignId, owner, token) {
     delete row.token;
     delete row.expires;
   }
+  const posts = reviewPosts(row, await listSocialPosts(campaignId, { drafts: true, consistent: true }));
   // seenRevision as stored, before the service changes the row. saveReview
   // conditions on it so an acknowledgement in between is not overwritten.
-  return { row, content, tenantId, campaignId, contentId, campaignName: campaign.name, seenAtLoad: row.seenRevision };
+  return {
+    row, content, tenantId, campaignId, contentId, campaignName: campaign.name, seenAtLoad: row.seenRevision,
+    posts, removedPosts: [],
+  };
 }
 
 // The write lost to nothing but an acknowledgement (acknowledgeReview), which
 // leaves the revision alone. The same request is safe to apply again on top.
 export class AcknowledgedMeanwhile extends ConflictError {}
 
-export async function saveReview({ row, tenantId, campaignId, contentId, content, seenAtLoad }, replacement) {
+// The social post records this save changes, written in the same transaction
+// as the review. Every post the review showed is also checked to still read
+// as it did, so feedback is never saved against wording that changed
+// elsewhere meanwhile.
+function socialPostWrites(campaignId, posts, removedPosts, now) {
+  const unchanged = { ConditionExpression: "attribute_exists(sk) AND #text = :loaded", ExpressionAttributeNames: { "#text": "text" } };
+  const writes = [];
+  for (const post of posts) {
+    const Key = socialPostKey(campaignId, post.id);
+    if (!post.stored) {
+      writes.push({ Put: {
+        TableName: TABLE_NAME,
+        Item: { ...Key, entity: "SocialPost", campaignId, postId: post.id, title: post.title, text: post.text, createdAt: now },
+        ConditionExpression: "attribute_not_exists(sk)",
+      } });
+      continue;
+    }
+    const loaded = { ":loaded": post.stored.text };
+    const titleChanged = post.title !== (post.stored.title ?? reviewPosts({}, [post.stored])[0].title);
+    if (post.text === post.stored.text && !titleChanged) {
+      writes.push({ ConditionCheck: { TableName: TABLE_NAME, Key, ...unchanged, ExpressionAttributeValues: loaded } });
+      continue;
+    }
+    writes.push({ Update: {
+      TableName: TABLE_NAME, Key, ...unchanged,
+      UpdateExpression: `SET #text = :text, updatedAt = :now${titleChanged ? ", title = :title" : ""}`,
+      ExpressionAttributeValues: { ...loaded, ":text": post.text, ":now": now, ...(titleChanged && { ":title": post.title }) },
+    } });
+  }
+  for (const post of removedPosts) {
+    if (!post.stored) continue;
+    const Key = socialPostKey(campaignId, post.id);
+    const guard = { TableName: TABLE_NAME, Key, ...unchanged, ExpressionAttributeValues: { ":loaded": post.stored.text } };
+    // A post that is already live keeps its record and its numbers. Only its wording leaves the review.
+    writes.push(post.stored.url
+      ? { Update: { ...guard, UpdateExpression: "REMOVE #text, title SET updatedAt = :now", ExpressionAttributeValues: { ...guard.ExpressionAttributeValues, ":now": now } } }
+      : { Delete: guard });
+  }
+  return writes;
+}
+
+export async function saveReview({ row, tenantId, campaignId, contentId, content, seenAtLoad, posts = [], removedPosts = [] }, replacement) {
   const previous = row.revision++;
   row.updatedAt = new Date().toISOString();
+  // Social posts keep their own wording now. Any the review still held are written out below.
+  row.posts = [];
   // The Put replaces the whole row, so it also requires the acknowledgement
   // it loaded: seenRevision and notifyEmail written since would be lost.
   const acknowledged = seenAtLoad === undefined ? "attribute_not_exists(seenRevision)" : "seenRevision = :seen";
@@ -131,6 +200,7 @@ export async function saveReview({ row, tenantId, campaignId, contentId, content
   } else {
     writes.push({ ConditionCheck: guard });
   }
+  writes.push(...socialPostWrites(campaignId, posts, removedPosts, row.updatedAt));
   try {
     await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
   } catch (err) {
