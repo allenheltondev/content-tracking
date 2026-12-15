@@ -26,6 +26,21 @@
 // A matching error is not swallowed: carrying on would create the duplicate
 // this exists to prevent. The run is idempotent, so a re-run recovers.
 
+// Creates the record for a post that is new to Booked. Booked keeps slugs
+// unique, so when a parallel run of the same post created it first the create
+// is refused with a 409. The record is then found by slug and updated: the
+// post still ends up with exactly one record.
+export async function createOrUpdateBySlug(client, post, { create, update }) {
+  try {
+    return { content: await client.createContent(create), created: true };
+  } catch (err) {
+    if (err?.status !== 409) throw err;
+    const existing = await client.findBySlug(post.slug);
+    if (!existing) throw err;
+    return { content: await client.updateContent(existing.content_id, update), created: false, record: existing };
+  }
+}
+
 const EXCERPT_MAX = 4000;
 const MAX_ATTEMPTS = 3;
 

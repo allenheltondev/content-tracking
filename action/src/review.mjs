@@ -1,4 +1,4 @@
-import { resolveContent } from './resolve.mjs';
+import { createOrUpdateBySlug, resolveContent } from './resolve.mjs';
 import { buildSuggestion, isInlineable, suggestionCommentBody } from './offsets.mjs';
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -11,20 +11,28 @@ const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function reviewPost(client, post, opts = {}) {
   const { attempts = 60, pollMs = 3000, sleep = defaultSleep, platform } = opts;
 
-  const { record, match } = await resolveContent(client, post);
-  const content = record
-    ? await client.updateContent(record.content_id, {
-        content_markdown: post.body,
-        title: post.title,
-      })
-    : await client.createContent({
+  const resolved = await resolveContent(client, post);
+  const { match } = resolved;
+  let { record } = resolved;
+  const update = { content_markdown: post.body, title: post.title };
+  let content;
+  if (record) {
+    content = await client.updateContent(record.content_id, update);
+  } else {
+    const made = await createOrUpdateBySlug(client, post, {
+      create: {
         slug: post.slug,
         title: post.title,
         type: 'blog',
         source: 'owned',
         status: 'draft',
         content_markdown: post.body,
-      });
+      },
+      update,
+    });
+    content = made.content;
+    record = made.record ?? null;
+  }
   const campaign = campaignNote(record, match);
 
   const contentId = content.content_id;

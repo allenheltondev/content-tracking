@@ -11,10 +11,8 @@ const {
   createContent,
   getContent,
   findContent,
-  findContentBySlug,
   listContentByTenant,
   updateContent,
-  claimCampaignDraft,
   deleteContent,
   attachCampaign,
   detachCampaign,
@@ -142,7 +140,20 @@ describe("domain/content", () => {
       expect(item.links).toEqual({ url: "https://readysetcloud.io/blog/hello" });
       expect(item.ids).toEqual({});
 
+      // Slug lookup (row, then index), then the root and its slug row together.
+      const tx = input(mockSend, mockSend.mock.calls.length - 1).TransactItems;
+      expect(tx).toHaveLength(2);
+      expect(tx[0].Put.ConditionExpression).toBe("attribute_not_exists(sk)");
+      expect(tx[1].Put.Item).toMatchObject({ sk: "SLUG#hello", entity: "ContentSlug", contentId: item.contentId });
+      expect(tx[1].Put.ConditionExpression).toBe("attribute_not_exists(sk) OR #contentId = :contentId");
+    });
+
+    test("a piece with no slug and no campaign is a plain Put", async () => {
+      mockSend.mockResolvedValue({});
+      await createContent(TENANT, { title: "x", type: "social" });
+      expect(mockSend).toHaveBeenCalledTimes(1);
       expect(input(mockSend).ConditionExpression).toBe("attribute_not_exists(sk)");
+      expect(input(mockSend).TransactItems).toBeUndefined();
     });
 
     test("structural fields win over client-supplied overrides", async () => {
@@ -161,9 +172,10 @@ describe("domain/content", () => {
     });
 
     test("attaches a campaign transactionally when campaignId is supplied", async () => {
-      // findCampaign (available), then the TransactWrite.
+      // findCampaign (available), the slug lookup (no row, nothing in the
+      // index), then the TransactWrite.
       mockSend.mockResolvedValueOnce({ Item: { campaignId: "CMP1", name: "x" } });
-      mockSend.mockResolvedValueOnce({});
+      mockSend.mockResolvedValue({});
 
       const item = await createContent(TENANT, {
         title: "Sponsored", type: "blog", slug: "sponsored",
@@ -171,11 +183,13 @@ describe("domain/content", () => {
       });
 
       expect(item.campaignId).toBe("CMP1");
-      const tx = input(mockSend, 1).TransactItems;
-      expect(tx).toHaveLength(2);
-      // The content root Put and the campaign back-pointer Update.
+      const tx = input(mockSend, mockSend.mock.calls.length - 1).TransactItems;
+      expect(tx).toHaveLength(3);
+      // The content root Put, its slug row, and the campaign back-pointer Update.
       expect(tx[0].Put.Item.sk).toBe(`CONTENT#${item.contentId}`);
       expect(tx[0].Put.Item.campaignId).toBe("CMP1");
+      expect(tx[1].Put.Item.sk).toBe("SLUG#sponsored");
+      tx.splice(1, 1);
       expect(tx[1].Update.Key).toEqual({ pk: "CAMPAIGN#CMP1", sk: "METADATA" });
       expect(tx[1].Update.ExpressionAttributeValues[":contentId"]).toBe(item.contentId);
       expect(tx[1].Update.ConditionExpression).toMatch(/attribute_not_exists\(#contentId\)/);
@@ -320,24 +334,6 @@ describe("domain/content", () => {
     });
   });
 
-  describe("findContentBySlug", () => {
-    test("returns the first content matching the slug", async () => {
-      mockSend.mockResolvedValue({ Items: [{ contentId: "C1", slug: "my-post" }] });
-      const item = await findContentBySlug(TENANT, "my-post");
-      expect(item).toEqual({ contentId: "C1", slug: "my-post" });
-      expect(input(mockSend).ExpressionAttributeValues[":slug"]).toBe("my-post");
-    });
-
-    test("returns null and walks all pages when nothing matches", async () => {
-      mockSend
-        .mockResolvedValueOnce({ Items: [], LastEvaluatedKey: { pk: "p" } })
-        .mockResolvedValueOnce({ Items: [] });
-      const item = await findContentBySlug(TENANT, "missing");
-      expect(item).toBeNull();
-      expect(mockSend).toHaveBeenCalledTimes(2);
-    });
-  });
-
   describe("updateContent", () => {
     test("sets provided fields, skips protected ones, bumps updatedAt", async () => {
       mockSend.mockResolvedValue({ Attributes: { contentId: "C1", title: "New" } });
@@ -371,108 +367,8 @@ describe("domain/content", () => {
     });
   });
 
-  describe("claimCampaignDraft", () => {
-    const CLAIM = {
-      campaignId: "K1",
-      placeholderSlug: "campaign-draft-k1",
-      slug: "building-with-acme",
-      title: "Building with Acme",
-      contentMarkdown: "The post.",
-    };
-
-    test("writes the post onto the row only while it is the untouched placeholder", async () => {
-      mockSend.mockResolvedValue({ Attributes: { contentId: "C1", slug: "building-with-acme" } });
-      const claimed = await claimCampaignDraft(TENANT, "C1", CLAIM);
-
-      const i = input(mockSend);
-      expect(i.Key).toEqual(contentKey(TENANT, "C1"));
-      expect(i.UpdateExpression).toBe("SET #slug = :slug, #title = :title, #body = :body, #updatedAt = :now");
-      expect(i.ConditionExpression).toBe(
-        "attribute_exists(sk) AND #campaignId = :campaignId AND #slug = :placeholder"
-        + " AND #status = :draft AND #type = :blog"
-        + " AND (attribute_not_exists(#body) OR #body = :empty)",
-      );
-      expect(i.ExpressionAttributeNames).toMatchObject({ "#body": "contentMarkdown", "#campaignId": "campaignId" });
-      expect(i.ExpressionAttributeValues).toMatchObject({
-        ":slug": "building-with-acme", ":title": "Building with Acme", ":body": "The post.",
-        ":campaignId": "K1", ":placeholder": "campaign-draft-k1", ":draft": "draft", ":blog": "blog", ":empty": "",
-      });
-      expect(claimed).toEqual({ contentId: "C1", slug: "building-with-acme" });
-    });
-
-    // Stands in for DynamoDB's conditional write: applies the same checks the
-    // ConditionExpression names against one stored row.
-    function conditionalStore(row) {
-      return async ({ input: i }) => {
-        // The consistent read that follows a failed condition.
-        if (!i.UpdateExpression) return { Item: row ? { ...row } : undefined };
-        const v = i.ExpressionAttributeValues;
-        const holds = row
-          && row.campaignId === v[":campaignId"]
-          && row.slug === v[":placeholder"]
-          && row.status === "draft"
-          && row.type === "blog"
-          && (row.contentMarkdown === undefined || row.contentMarkdown === "");
-        if (!holds) {
-          const err = new Error("conditional");
-          err.name = "ConditionalCheckFailedException";
-          throw err;
-        }
-        Object.assign(row, { slug: v[":slug"], title: v[":title"], contentMarkdown: v[":body"] });
-        return { Attributes: { ...row } };
-      };
-    }
-    const placeholder = (over = {}) => ({
-      contentId: "C1", campaignId: "K1", slug: "campaign-draft-k1", status: "draft", type: "blog", title: "Acme launch", ...over,
-    });
-
-    test("of two posts claiming the same placeholder, one wins and the other gets a conflict and writes nothing", async () => {
-      const row = placeholder();
-      mockSend.mockImplementation(conditionalStore(row));
-
-      const results = await Promise.allSettled([
-        claimCampaignDraft(TENANT, "C1", CLAIM),
-        claimCampaignDraft(TENANT, "C1", { ...CLAIM, slug: "other-post", title: "Other post", contentMarkdown: "Other." }),
-      ]);
-
-      expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
-      expect(results[1].reason).toMatchObject({ statusCode: 409 });
-      expect(row).toMatchObject({ slug: "building-with-acme", title: "Building with Acme", contentMarkdown: "The post." });
-    });
-
-    test.each([
-      ["was written into by hand", placeholder({ contentMarkdown: "Started writing." })],
-      ["was unlinked from the campaign", placeholder({ campaignId: undefined })],
-      ["was relinked to another campaign", placeholder({ campaignId: "K2" })],
-      ["is a video's slot", placeholder({ type: "video" })],
-      ["was deleted", null],
-    ])("refuses with a conflict when the draft %s", async (_why, row) => {
-      mockSend.mockImplementation(conditionalStore(row));
-      await expect(claimCampaignDraft(TENANT, "C1", CLAIM)).rejects.toMatchObject({ statusCode: 409 });
-    });
-
-    // A parallel run or a retry of the same post. The by-slug index may not
-    // show the first claim yet, so the claim itself has to answer.
-    test("a second claim by the same post gets the claimed record from a consistent read, and writes nothing", async () => {
-      const row = placeholder();
-      mockSend.mockImplementation(conditionalStore(row));
-      await claimCampaignDraft(TENANT, "C1", CLAIM);
-      const body = row.contentMarkdown;
-
-      const again = await claimCampaignDraft(TENANT, "C1", { ...CLAIM, contentMarkdown: "A later edit." });
-
-      expect(again).toMatchObject({ contentId: "C1", slug: "building-with-acme" });
-      expect(row.contentMarkdown).toBe(body);
-      const read = mockSend.mock.calls.at(-1)[0].input;
-      expect(read.ConsistentRead).toBe(true);
-      expect(read.Key).toEqual(contentKey(TENANT, "C1"));
-    });
-
-    test("rethrows anything that is not a failed condition", async () => {
-      mockSend.mockRejectedValue(new Error("throttled"));
-      await expect(claimCampaignDraft(TENANT, "C1", CLAIM)).rejects.toThrow("throttled");
-    });
-  });
+  // claimCampaignDraft and slug ownership are covered against an in-memory
+  // table in domain-content-slug.test.mjs.
 
   describe("deleteContent", () => {
     test("cascades the root and all child rows", async () => {

@@ -1,6 +1,7 @@
 import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import {
   BatchWriteCommand,
+  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -30,6 +31,7 @@ import { campaignKey, findCampaign } from "./campaign.mjs";
 //   Publish variant   pk=TENANT#{tenantId}  sk=CONTENT#{contentId}#PUBLISH#{platform}
 //   Stats snapshot    pk=TENANT#{tenantId}  sk=CONTENT#{contentId}#STATS#{platform}#{date}
 //   Vector state      pk=TENANT#{tenantId}  sk=CONTENT#{contentId}#VECTORINDEX
+//   Slug ownership    pk=TENANT#{tenantId}  sk=SLUG#{slug}   (see contentSlugKey)
 //
 // The content ROOT also writes gsi1pk = "TENANT#{tenantId}#CONTENT" with
 // gsi1sk = "{createdAt}#{contentId}", so listContentByTenant is a clean
@@ -42,6 +44,16 @@ function contentListPartition(tenantId) {
 
 export function contentKey(tenantId, contentId) {
   return { pk: tenantPartition(tenantId), sk: `CONTENT#${contentId}` };
+}
+
+// The slug-ownership row: one per (tenant, slug), naming the content piece
+// that holds the slug. It is what makes a slug unique. Every write that gives
+// a piece a slug puts this row in the same transaction, conditioned on the
+// slug being free, so two writers can never both take one. It is also the
+// strongly consistent way to resolve a slug (GSI1 lags behind writes). Its
+// entity differs from the root's, so the content stream filters ignore it.
+export function contentSlugKey(tenantId, slug) {
+  return { pk: tenantPartition(tenantId), sk: `SLUG#${slug}` };
 }
 
 // Child-key helpers, exported so the publish + analytics flows share the
@@ -151,6 +163,64 @@ export function buildStatsItem(tenantId, contentId, platform, date, fields, capt
   };
 }
 
+// TransactWrite item that gives `slug` to `contentId`. Passes when the slug is
+// free or already this piece's own (so a retry is harmless).
+function slugClaim(tenantId, slug, contentId, now) {
+  return {
+    Put: {
+      TableName: TABLE_NAME,
+      Item: {
+        ...contentSlugKey(tenantId, slug),
+        entity: "ContentSlug",
+        tenantId,
+        slug,
+        contentId,
+        createdAt: now,
+      },
+      ConditionExpression: "attribute_not_exists(sk) OR #contentId = :contentId",
+      ExpressionAttributeNames: { "#contentId": "contentId" },
+      ExpressionAttributeValues: { ":contentId": contentId },
+    },
+  };
+}
+
+// TransactWrite item that gives a slug back. A no-op when the row is absent
+// (a piece from before slug rows existed), and it never removes another
+// piece's row.
+function slugRelease(tenantId, slug, contentId) {
+  return {
+    Delete: {
+      TableName: TABLE_NAME,
+      Key: contentSlugKey(tenantId, slug),
+      ConditionExpression: "attribute_not_exists(sk) OR #contentId = :contentId",
+      ExpressionAttributeNames: { "#contentId": "contentId" },
+      ExpressionAttributeValues: { ":contentId": contentId },
+    },
+  };
+}
+
+function slugTakenError(slug) {
+  return new ConflictError(`Slug "${slug}" is already used by another piece of content`);
+}
+
+function isTransactionCanceled(err) {
+  return err instanceof TransactionCanceledException || err?.name === "TransactionCanceledException";
+}
+
+// Whether the transaction item at `index` is the one whose condition failed.
+function conditionFailedAt(err, index) {
+  return isTransactionCanceled(err) && err.CancellationReasons?.[index]?.Code === "ConditionalCheckFailed";
+}
+
+// Rejects a slug another piece holds, before a write is attempted. The
+// transaction's own condition is what closes the race between two writers;
+// this adds the pieces from before slug rows existed, which only the index
+// knows about (findContentBySlug adopts them on the way).
+async function assertSlugFree(tenantId, slug, forContentId) {
+  const owner = await findContentBySlug(tenantId, slug);
+  if (owner && owner.contentId !== forContentId) throw slugTakenError(slug);
+}
+
 export async function createContent(tenantId, fields) {
   const { campaignId } = fields;
   const contentId = ulid();
@@ -169,8 +239,8 @@ export async function createContent(tenantId, fields) {
     },
   };
 
-  // No sponsorship attached: the unsponsored common case, a plain Put.
-  if (!campaignId) {
+  // No slug and no sponsorship: nothing to keep in step, a plain Put.
+  if (!campaignId && !item.slug) {
     await ddb.send(new PutCommand(contentPut.Put));
     return item;
   }
@@ -179,17 +249,22 @@ export async function createContent(tenantId, fields) {
   // campaign's contentId/tenantId back-pointer atomically so the 1:1 link can
   // never be half-created. The campaign must exist and must not already be
   // attached to a different content piece.
-  await assertCampaignAvailable(campaignId, tenantId);
-  item.campaignId = campaignId;
+  if (campaignId) {
+    await assertCampaignAvailable(campaignId, tenantId);
+    item.campaignId = campaignId;
+  }
+  if (item.slug) await assertSlugFree(tenantId, item.slug, contentId);
+
+  // The root, its slug row and the campaign back-pointer land together or
+  // not at all. Order matters below: the slug claim is item 1 when present.
+  const items = [contentPut];
+  if (item.slug) items.push(slugClaim(tenantId, item.slug, contentId, now));
+  if (campaignId) items.push(campaignBackPointerSet(campaignId, tenantId, contentId));
   try {
-    await ddb.send(new TransactWriteCommand({
-      TransactItems: [
-        contentPut,
-        campaignBackPointerSet(campaignId, tenantId, contentId),
-      ],
-    }));
+    await ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (err) {
-    throw mapAttachConflict(err, campaignId);
+    if (item.slug && conditionFailedAt(err, 1)) throw slugTakenError(item.slug);
+    throw campaignId ? mapAttachConflict(err, campaignId) : err;
   }
   return item;
 }
@@ -236,7 +311,7 @@ function campaignBackPointerSet(campaignId, tenantId, contentId) {
 }
 
 function mapAttachConflict(err, campaignId) {
-  if (err instanceof TransactionCanceledException || err?.name === "TransactionCanceledException") {
+  if (isTransactionCanceled(err)) {
     return new ConflictError(
       `Campaign ${campaignId} could not be attached (it may already be linked to other content)`,
     );
@@ -336,12 +411,58 @@ export async function listContentByTenant(tenantId, { limit, exclusiveStartKey, 
   };
 }
 
-// Finds a content root by its slug (unique per tenant in practice), or null.
-// Walks the tenant's content index with a slug filter, page by page, until a
-// match is found — personal-scale, so the whole catalog is small. Powers the
-// automation upsert (GET /content/by-slug/{slug}): a CI hook resolves a Hugo
-// post's slug to its contentId to decide create-vs-update.
+// Finds a content root by its slug, or null. Powers the automation upsert
+// (GET /content/by-slug/{slug}): a CI hook resolves a Hugo post's slug to its
+// contentId to decide create-vs-update.
+//
+// The slug row answers first, with consistent reads, so a piece created or
+// renamed a moment ago is found. A row that points at a piece that is gone or
+// has moved to another slug is stale (a delete that stopped halfway) and is
+// removed.
+//
+// Pieces written before slug rows existed have none. For those the tenant's
+// content index is walked with a slug filter, as before, and the newest match
+// is given the slug row so the next lookup is a direct read. No backfill is
+// needed: every path that could create a duplicate comes through here first.
 export async function findContentBySlug(tenantId, slug) {
+  const ownerId = await slugOwner(tenantId, slug);
+  if (ownerId) {
+    const content = await findContent(tenantId, ownerId, { consistent: true });
+    if (content && content.slug === slug) return content;
+    await dropSlugRow(tenantId, slug, ownerId);
+  }
+
+  const listed = await findContentBySlugInIndex(tenantId, slug);
+  if (!listed) return null;
+  // The index lags. Confirm against the table that the piece still has it.
+  const content = await findContent(tenantId, listed.contentId, { consistent: true });
+  if (!content || content.slug !== slug) return null;
+
+  try {
+    const { TableName, Item } = slugClaim(tenantId, slug, content.contentId, new Date().toISOString()).Put;
+    await ddb.send(new PutCommand({ TableName, Item, ConditionExpression: "attribute_not_exists(sk)" }));
+  } catch (err) {
+    if (!isConditionalCheckFailed(err)) throw err;
+    // Another piece took the slug row between the read and this write. The
+    // row is the authority.
+    const winnerId = await slugOwner(tenantId, slug);
+    if (winnerId && winnerId !== content.contentId) {
+      return findContent(tenantId, winnerId, { consistent: true });
+    }
+  }
+  return content;
+}
+
+async function slugOwner(tenantId, slug) {
+  const row = await ddb.send(new GetCommand({
+    TableName: TABLE_NAME,
+    Key: contentSlugKey(tenantId, slug),
+    ConsistentRead: true,
+  }));
+  return row.Item?.contentId ?? null;
+}
+
+async function findContentBySlugInIndex(tenantId, slug) {
   let exclusiveStartKey;
   do {
     const { items, lastEvaluatedKey } = await listContentByTenant(tenantId, { slug, exclusiveStartKey });
@@ -349,6 +470,21 @@ export async function findContentBySlug(tenantId, slug) {
     exclusiveStartKey = lastEvaluatedKey;
   } while (exclusiveStartKey);
   return null;
+}
+
+// Removes a slug row, but only while it still names `contentId`.
+async function dropSlugRow(tenantId, slug, contentId) {
+  try {
+    await ddb.send(new DeleteCommand({
+      TableName: TABLE_NAME,
+      Key: contentSlugKey(tenantId, slug),
+      ConditionExpression: "#contentId = :contentId",
+      ExpressionAttributeNames: { "#contentId": "contentId" },
+      ExpressionAttributeValues: { ":contentId": contentId },
+    }));
+  } catch (err) {
+    if (!isConditionalCheckFailed(err)) throw err;
+  }
 }
 
 // Builds the SET/REMOVE expression for a partial content update.
@@ -367,6 +503,11 @@ function buildContentUpdateExpression(fields) {
 }
 
 export async function updateContent(tenantId, contentId, fields) {
+  if (typeof fields.slug === "string") {
+    const current = await findContent(tenantId, contentId, { consistent: true });
+    if (!current) throw new NotFoundError("Content", contentId);
+    if (current.slug !== fields.slug) return renameContent(tenantId, current, fields);
+  }
   return mapConditionalFailure("Content", contentId, async () => {
     const result = await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
@@ -379,6 +520,53 @@ export async function updateContent(tenantId, contentId, fields) {
   });
 }
 
+// An update that moves a piece to a new slug. The root update, the claim on
+// the new slug and the release of the old one are one transaction, so a slug
+// is never held by two pieces and never lost by a half-finished rename. The
+// root update is conditioned on the slug it was read with, so two renames of
+// one piece can't both release the same old slug.
+async function renameContent(tenantId, current, fields) {
+  const { contentId } = current;
+  await assertSlugFree(tenantId, fields.slug, contentId);
+
+  const update = buildContentUpdateExpression(fields);
+  const hadSlug = typeof current.slug === "string" && current.slug.length > 0;
+  const items = [
+    {
+      Update: {
+        TableName: TABLE_NAME,
+        Key: contentKey(tenantId, contentId),
+        ...update,
+        ExpressionAttributeNames: { ...update.ExpressionAttributeNames, "#heldSlug": "slug" },
+        ExpressionAttributeValues: hadSlug
+          ? { ...update.ExpressionAttributeValues, ":heldSlug": current.slug }
+          : update.ExpressionAttributeValues,
+        ConditionExpression: hadSlug
+          ? "attribute_exists(sk) AND #heldSlug = :heldSlug"
+          : "attribute_exists(sk) AND attribute_not_exists(#heldSlug)",
+      },
+    },
+    slugClaim(tenantId, fields.slug, contentId, new Date().toISOString()),
+  ];
+  // Release the old slug only when this piece holds its row. Two pieces from
+  // before slug rows existed can share a slug, and the row then belongs to
+  // the other one.
+  if (hadSlug && await slugOwner(tenantId, current.slug) === contentId) {
+    items.push(slugRelease(tenantId, current.slug, contentId));
+  }
+
+  try {
+    await ddb.send(new TransactWriteCommand({ TransactItems: items }));
+  } catch (err) {
+    if (conditionFailedAt(err, 1)) throw slugTakenError(fields.slug);
+    if (conditionFailedAt(err, 0)) {
+      throw new ConflictError(`Content ${contentId} changed while it was being renamed; try again`);
+    }
+    throw err;
+  }
+  return findContent(tenantId, contentId, { consistent: true });
+}
+
 // Hands a campaign's empty placeholder draft to the post that fills it: sets
 // the post's slug, title and body in one conditional write. The condition is
 // the whole point. It holds only while the row is still the untouched
@@ -388,51 +576,62 @@ export async function updateContent(tenantId, contentId, fields) {
 // draft that was written into, unlinked, relinked or deleted in between. A
 // second claim by the same post (same slug) gets the record it already holds.
 export async function claimCampaignDraft(tenantId, contentId, { campaignId, placeholderSlug, slug, title, contentMarkdown }) {
+  const now = new Date().toISOString();
+  const items = [
+    {
+      Update: {
+        TableName: TABLE_NAME,
+        Key: contentKey(tenantId, contentId),
+        UpdateExpression: "SET #slug = :slug, #title = :title, #body = :body, #updatedAt = :now",
+        ConditionExpression:
+          "attribute_exists(sk) AND #campaignId = :campaignId AND #slug = :placeholder"
+          + " AND #status = :draft AND #type = :blog"
+          + " AND (attribute_not_exists(#body) OR #body = :empty)",
+        ExpressionAttributeNames: {
+          "#slug": "slug",
+          "#title": "title",
+          "#body": "contentMarkdown",
+          "#updatedAt": "updatedAt",
+          "#campaignId": "campaignId",
+          "#status": "status",
+          "#type": "type",
+        },
+        ExpressionAttributeValues: {
+          ":slug": slug,
+          ":title": title,
+          ":body": contentMarkdown,
+          ":now": now,
+          ":campaignId": campaignId,
+          ":placeholder": placeholderSlug,
+          ":draft": "draft",
+          ":blog": "blog",
+          ":empty": "",
+        },
+      },
+    },
+    // The post's slug becomes this piece's, and the placeholder slug is freed,
+    // in the same transaction as the claim.
+    slugClaim(tenantId, slug, contentId, now),
+    slugRelease(tenantId, placeholderSlug, contentId),
+  ];
+
   try {
-    const result = await ddb.send(new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: contentKey(tenantId, contentId),
-      UpdateExpression: "SET #slug = :slug, #title = :title, #body = :body, #updatedAt = :now",
-      ConditionExpression:
-        "attribute_exists(sk) AND #campaignId = :campaignId AND #slug = :placeholder"
-        + " AND #status = :draft AND #type = :blog"
-        + " AND (attribute_not_exists(#body) OR #body = :empty)",
-      ExpressionAttributeNames: {
-        "#slug": "slug",
-        "#title": "title",
-        "#body": "contentMarkdown",
-        "#updatedAt": "updatedAt",
-        "#campaignId": "campaignId",
-        "#status": "status",
-        "#type": "type",
-      },
-      ExpressionAttributeValues: {
-        ":slug": slug,
-        ":title": title,
-        ":body": contentMarkdown,
-        ":now": new Date().toISOString(),
-        ":campaignId": campaignId,
-        ":placeholder": placeholderSlug,
-        ":draft": "draft",
-        ":blog": "blog",
-        ":empty": "",
-      },
-      ReturnValues: "ALL_NEW",
-    }));
-    return result.Attributes;
+    // A piece from before slug rows existed may hold the slug with no row.
+    await assertSlugFree(tenantId, slug, contentId);
+    await ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (err) {
-    if (isConditionalCheckFailed(err)) {
-      // A strongly consistent read of the row settles who holds it. When it
-      // already carries this post's slug for this campaign, the same post
-      // claimed it a moment ago (a parallel run or a retry) and the claim is
-      // answered with that record. The by-slug index may not show it yet, so
-      // the caller can't be left to find it there.
-      const current = await findContent(tenantId, contentId, { consistent: true });
-      if (current && current.slug === slug && current.campaignId === campaignId) return current;
-      throw new ConflictError(`Content ${contentId} is no longer an unclaimed draft for campaign ${campaignId}`);
-    }
-    throw err;
+    if (!(err instanceof ConflictError) && !isTransactionCanceled(err)) throw err;
+    // A strongly consistent read of the row settles who holds it. When it
+    // already carries this post's slug for this campaign, the same post
+    // claimed it a moment ago (a parallel run or a retry) and the claim is
+    // answered with that record.
+    const current = await findContent(tenantId, contentId, { consistent: true });
+    if (current && current.slug === slug && current.campaignId === campaignId) return current;
+    if (err instanceof ConflictError) throw err;
+    if (conditionFailedAt(err, 1)) throw slugTakenError(slug);
+    throw new ConflictError(`Content ${contentId} is no longer an unclaimed draft for campaign ${campaignId}`);
   }
+  return findContent(tenantId, contentId, { consistent: true });
 }
 
 // Attaches an existing campaign to a content piece (the sponsorship hangs off
@@ -540,7 +739,8 @@ export async function deleteContent(tenantId, contentId) {
     // campaignId rides along so we can clear the campaign's back-pointer when
     // a sponsored piece is deleted (it lives in a different partition and so
     // isn't swept by the cascade below).
-    ProjectionExpression: "pk, sk, campaignId",
+    // slug rides along for the same reason: its ownership row has another sk.
+    ProjectionExpression: "pk, sk, campaignId, slug",
   }));
 
   const items = found.Items ?? [];
@@ -564,6 +764,12 @@ export async function deleteContent(tenantId, contentId) {
   // lives in a different partition, so the cascade above doesn't touch it).
   if (root.campaignId) {
     await clearCampaignBackPointer(root.campaignId, contentId);
+  }
+
+  // Free the slug for the next piece. If this step is lost the row is stale,
+  // and findContentBySlug removes it on the next lookup of that slug.
+  if (root.slug) {
+    await dropSlugRow(tenantId, root.slug, contentId);
   }
 
   return { deleted: keys.length };

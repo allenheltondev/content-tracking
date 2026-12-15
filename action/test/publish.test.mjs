@@ -215,6 +215,19 @@ test('publishPost updates a record the slug lookup missed but the candidate chec
   assert.equal(calls[0][1], 'C7');
 });
 
+test('publishPost updates the record a parallel run created when its own create is refused', async () => {
+  const found = [null, { content_id: 'C5' }];
+  const { client, calls } = fakeClient({
+    findBySlug: async () => found.shift(),
+    createContent: async () => { throw Object.assign(new Error('slug taken'), { status: 409 }); },
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+  assert.equal(res.created, false);
+  assert.equal(res.contentId, 'C5');
+  assert.deepEqual(calls.map((c) => c[0]), ['update']);
+  assert.equal('source' in calls[0][2], false);
+});
+
 test('publishPost creates its own record when another post took the matched draft first', async () => {
   const matches = [{ content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'r' }, null];
   const { client, calls } = fakeClient({

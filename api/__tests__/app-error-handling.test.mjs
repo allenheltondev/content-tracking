@@ -89,7 +89,13 @@ describe("app error handling", () => {
   });
 
   test("GET /content/by-slug/:slug returns the record when the slug resolves", async () => {
-    send.mockResolvedValue({ Items: [{ contentId: "C1", slug: "a-post", title: "A Post", tags: [] }] });
+    // The slug row names the piece; the piece is then read by key.
+    const content = { contentId: "C1", slug: "a-post", title: "A Post", tags: [] };
+    send.mockImplementation(async ({ input }) => {
+      if (input.Key?.sk === "SLUG#a-post") return { Item: { contentId: "C1" } };
+      if (input.Key?.sk === "CONTENT#C1") return { Item: content };
+      return { Items: [] };
+    });
 
     const res = await handler(apiGatewayEvent({ path: "/content/by-slug/a-post" }), {});
 

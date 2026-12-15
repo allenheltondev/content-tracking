@@ -1,4 +1,4 @@
-import { resolveContent } from './resolve.mjs';
+import { createOrUpdateBySlug, resolveContent } from './resolve.mjs';
 
 // The merge half of the action: once a post lands on the default branch it is
 // no longer a draft under review, so its Booked record is brought fully in line
@@ -103,6 +103,9 @@ export async function publishPost(client, post, { siteUrl, postsDir, paths } = {
     return { contentId: record.content_id, created: false, canonicalUrl, content, campaignName: match?.campaign_name };
   }
 
-  const content = await client.createContent(contentPayload(post, { canonicalUrl }));
-  return { contentId: content.content_id, created: true, canonicalUrl, content };
+  const { content, created } = await createOrUpdateBySlug(client, post, {
+    create: contentPayload(post, { canonicalUrl }),
+    update: contentPayload(post, { canonicalUrl, forUpdate: true }),
+  });
+  return { contentId: content.content_id, created, canonicalUrl, content };
 }

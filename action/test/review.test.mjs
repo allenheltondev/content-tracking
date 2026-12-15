@@ -239,6 +239,26 @@ test('a second claim by the same post gets the record it already holds', async (
   assert.equal(calls.some((c) => c[0] === 'create'), false);
 });
 
+const slugTaken = () => Object.assign(new Error('Slug "x" is already used by another piece of content'), { status: 409 });
+
+// Two runs of the same new post. Both miss by slug, both try to create, and
+// Booked lets one through. The other must update that record.
+test('a create refused because a parallel run took the slug updates that record', async () => {
+  const found = [null, { content_id: 'C5' }];
+  const { client, calls } = fakeClient({
+    findBySlug: async () => found.shift(),
+    createContent: async () => { throw slugTaken(); },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.deepEqual(calls[0], ['update', 'C5', { content_markdown: 'b', title: 'X' }]);
+  assert.equal(res.contentId, 'C5');
+});
+
+test('a create refused for a slug that then cannot be found fails the post', async () => {
+  const { client } = fakeClient({ createContent: async () => { throw slugTaken(); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /already used/);
+});
+
 test('a post that loses the claim can take another draft that is still open', async () => {
   const OTHER = { content_id: 'C8', campaign_id: 'K2', campaign_name: 'Acme follow-up', reason: 'r' };
   const matches = [MATCH, OTHER];

@@ -871,6 +871,10 @@ trim. `?type=`, `?source=`, and `?status=` filter the merged set.
 
 Create a piece of content.
 
+A slug belongs to one piece per tenant. The piece and a slug-ownership row
+are written in one transaction, so two requests can't both take a slug.
+`409` when another piece already has it.
+
 **Request body:**
 
 | Field | Type | Required | Notes |
@@ -905,6 +909,10 @@ Update editable fields (`title`, `slug`, `type`, `source`, `status`,
 `description`, `content_markdown`, `tags`, `categories`, `canonical_url`,
 `publish_date`). A `null` clears a clearable field. `campaign_id` is routed
 through attach/detach (a `null` detaches) rather than a plain write.
+
+Changing `slug` moves the slug-ownership row in the same transaction as the
+update. `409` when another piece already has the new slug, and nothing is
+changed.
 
 ### DELETE /content/{contentId}
 
@@ -946,9 +954,8 @@ creating a second, unlinked piece. Read-only. The caller takes the draft with
 ```
 
 `existing` is `null`, or `{ content_id, campaign_id }` when a recent draft
-already has the post's `slug`. The by-slug lookup reads an eventually
-consistent index and can miss a record claimed a moment ago. Update that
-record. `match` is then `null`.
+already has the post's `slug`. Update that record. `match` is then `null`.
+This is a second check behind the by-slug lookup.
 
 `match` is `null` when no draft clearly fits. Each listed draft is read back
 from the table with a consistent read before it is offered. Candidates are blog drafts with
@@ -981,7 +988,7 @@ A second claim with the same `slug` and `campaign_id` returns the record the
 first one made and writes nothing, so a retry or a parallel run of the same
 post is safe.
 
-**Errors:** `409` when the piece is no longer an untouched placeholder for that
+**Errors:** `409` when another piece already has `slug`. `409` when the piece is no longer an untouched placeholder for that
 campaign: another post claimed it, it has a body, it was unlinked or relinked,
 it is not a blog draft, or it no longer exists. Nothing is written. Look the
 post up again by slug, then match again.
