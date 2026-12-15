@@ -288,46 +288,39 @@ export default function CampaignDetail(): ReactElement {
   const nextAction = nextStep.action && nextStep.action.tab !== activeTab ? nextStep.action : null;
 
   return (
-    <section className="space-y-6">
-      <div>
-        <Link to="/campaigns" className="btn-link text-sm">← All campaigns</Link>
-      </div>
-      <header className="flex items-start justify-between gap-4">
-        <div className="space-y-2 flex-1 min-w-0">
-          <div>
-            <NameEditor
-              apiFetch={apiFetch}
-              campaign={campaign}
-              onCampaignChange={onCampaignChange}
-            />
+    <section className="space-y-5">
+      {/* Three tight lines: the name with its status, who it is for and
+          what it pays for, and the next step. */}
+      <header className="space-y-1">
+        <div className="flex items-center gap-3">
+          <Link
+            to="/campaigns"
+            aria-label="All campaigns"
+            title="All campaigns"
+            className="text-lg leading-none text-muted-foreground hover:text-foreground"
+          >
+            ←
+          </Link>
+          <div className="flex-1 min-w-0">
+            <NameEditor apiFetch={apiFetch} campaign={campaign} onCampaignChange={onCampaignChange} />
           </div>
-          <div>
-            <VendorEditor
-              apiFetch={apiFetch}
-              campaign={campaign}
-              onCampaignChange={onCampaignChange}
-            />
-          </div>
+          <StatusChipEditor apiFetch={apiFetch} campaign={campaign} onCampaignChange={onCampaignChange} />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-7 text-sm">
+          <VendorEditor apiFetch={apiFetch} campaign={campaign} onCampaignChange={onCampaignChange} />
+          <span className="text-muted-foreground" aria-hidden>·</span>
           <CampaignContentLink campaign={campaign} onCampaignChange={onCampaignChange} />
         </div>
-        <div className="flex items-center gap-3">
-          <StatusChipEditor
-            apiFetch={apiFetch}
-            campaign={campaign}
-            onCampaignChange={onCampaignChange}
-          />
-        </div>
+        <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 pl-7 text-sm text-foreground">
+          <span className="font-medium">Next:</span>
+          <span>{nextStep.text}</span>
+          {nextAction && (
+            <button type="button" className="btn-link" onClick={() => selectTab(nextAction.tab)}>
+              {nextAction.label} →
+            </button>
+          )}
+        </p>
       </header>
-
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm text-foreground">
-        <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Next</span>
-        <span>{nextStep.text}</span>
-        {nextAction && (
-          <button type="button" className="btn-link" onClick={() => selectTab(nextAction.tab)}>
-            {nextAction.label} →
-          </button>
-        )}
-      </p>
 
       {/* On phones the tabs don't fit, so collapse them into a single
           native dropdown that shows every section at once. The tab row

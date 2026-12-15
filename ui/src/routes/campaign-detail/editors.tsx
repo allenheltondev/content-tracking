@@ -1,4 +1,3 @@
-import { useSponsorName } from '../../lib/useSponsorName';
 import type { ReactElement } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -9,6 +8,8 @@ import { createVendor } from '../../api/vendors';
 import Modal from '../../components/Modal';
 import VendorForm from '../../components/VendorForm';
 import VendorSelect from '../../components/VendorSelect';
+import { titleCase } from '../../lib/format';
+import { useSponsorName } from '../../lib/useSponsorName';
 
 // Inline field editors for the Overview tab. Each one autosaves through
 // PATCH /campaigns/:id and reports through the shared SaveIndicator.
@@ -125,7 +126,7 @@ export function NameEditor({ apiFetch, campaign, onCampaignChange }: FieldEditor
       onStart={start}
       onCancel={cancel}
       onSave={() => void save()}
-      display={<h1 className="text-2xl font-semibold text-foreground">{campaign.name}</h1>}
+      display={<h1 className="text-xl font-semibold text-foreground truncate">{campaign.name}</h1>}
       form={
         <input
           type="text"
@@ -342,7 +343,7 @@ export function StatusChipEditor({
           state.saving ? 'opacity-60' : ''
         }`}
       >
-        <span>{campaign.status}</span>
+        <span>{titleCase(campaign.status)}</span>
         <ChevronDownIcon />
         <select
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
@@ -351,10 +352,10 @@ export function StatusChipEditor({
           disabled={state.saving}
           aria-label="Change campaign status"
         >
-          <option value="draft">draft</option>
-          <option value="active">active</option>
-          <option value="monitoring">monitoring</option>
-          <option value="completed">completed</option>
+          <option value="draft">Draft</option>
+          <option value="active">Active</option>
+          <option value="monitoring">Monitoring</option>
+          <option value="completed">Completed</option>
         </select>
       </span>
       <SaveIndicator state={state} />
