@@ -1,0 +1,64 @@
+import { it, expect, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import DraftReview from './DraftReview';
+
+const api = vi.hoisted(() => vi.fn());
+vi.mock('../auth/useApiFetch', () => ({ useApiFetch: () => api }));
+
+const draft = { approvals: [], title: 'Article', id: 'piece', version: 'v1', text: 'one two one', primary: true };
+
+function show(token?: string) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DraftReview campaignId="C" token={token} />
+    </QueryClientProvider>,
+  );
+}
+
+it('submits the exact selection and typed name without showing owner controls', async () => {
+  api.mockResolvedValue({ revision: 4, drafts: [draft], threads: [] });
+  show('secret');
+  fireEvent.click(await screen.findByText('Select text for feedback'));
+  const article = screen.getByLabelText('Select text in Article') as HTMLTextAreaElement;
+  expect(screen.queryByText('Create review link')).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText('Your email'), { target: { value: 'sam@example.org' } });
+  fireEvent.change(screen.getByPlaceholderText('Your name (optional)'), { target: { value: 'Sam' } });
+  article.focus();
+  article.setSelectionRange(8, 11);
+  fireEvent.keyUp(article, { key: 'ArrowLeft', shiftKey: true });
+  fireEvent.change(screen.getByPlaceholderText('Your comment'), { target: { value: 'Why?' } });
+  fireEvent.click(screen.getByText('Submit feedback'));
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C', {
+    headers: { 'X-Review-Token': 'secret' },
+    method: 'PUT',
+    body: { action: 'comment', text: 'Why?', author: 'Sam', email: 'sam@example.org', draftId: 'piece', version: 'v1', revision: 4, start: 8, quote: 'one' },
+  }));
+});
+
+it('keeps rejection available for an outdated social suggestion', async () => {
+  api.mockResolvedValue({
+    revision: 5, drafts: [draft, { ...draft, primary: false, id: 'social' }],
+    threads: [{ id: 't', draftId: 'social', version: 'old', kind: 'suggest', status: 'open',
+      quote: 'one', messages: [{ author: 'Sam', text: 'three' }] }],
+  });
+  show();
+  expect(await screen.findByText('Accept')).toBeDisabled();
+  expect(screen.getByText('Reject')).toBeEnabled();
+});
+
+it('allows approval of just the social draft with email alone', async () => {
+  api.mockResolvedValue({
+    revision: 6, drafts: [draft, { ...draft, id: 'post', primary: false, version: 'v2' }], threads: [],
+  });
+  show('secret');
+  const buttons = await screen.findAllByText('Looks good');
+  expect(buttons[1]).toBeDisabled();
+  fireEvent.change(screen.getByPlaceholderText('Your email'), { target: { value: 'a@example.org' } });
+  fireEvent.click(buttons[1]);
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/public/reviews/C', {
+    headers: { 'X-Review-Token': 'secret' },
+    method: 'PUT',
+    body: { action: 'approve', author: '', email: 'a@example.org', draftId: 'post', version: 'v2', revision: 6 },
+  }));
+});

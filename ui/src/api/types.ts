@@ -1031,6 +1031,7 @@ export interface CreateContentParams {
 // clears a clearable field (description, canonical_url, tags, categories,
 // campaign_id, publish_date), mirroring the API's update contract.
 export interface UpdateContentParams {
+  expected_updated_at?: string;
   type?: ContentType;
   source?: ContentSource;
   title?: string;

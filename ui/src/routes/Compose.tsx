@@ -75,7 +75,7 @@ export default function Compose(): ReactElement {
   // The content record this draft was saved to, and the text it holds. The
   // record stays the draft's record through later edits; comparing the text
   // says whether those edits still need saving.
-  const [saved, setSaved] = useState<{ id: string; title: string; post: string } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; updatedAt: string; title: string; post: string; conflict?: boolean } | null>(null);
 
   const effectiveFormat = formatFor(platform, format);
   const trimmed = topic.trim();
@@ -163,21 +163,26 @@ export default function Compose(): ReactElement {
     setContentState('saving');
     setError(null);
     try {
-      if (saved) {
-        await updateContent(apiFetch, saved.id, { title, content_markdown: sent.post });
-        setSaved({ id: saved.id, ...sent });
+      if (saved && !saved.conflict) {
+        const updated = await updateContent(apiFetch, saved.id, { expected_updated_at: saved.updatedAt, title, content_markdown: sent.post });
+        setSaved({ id: saved.id, updatedAt: updated.updated_at, ...sent });
       } else {
         const created = await startDraft(apiFetch, {
           type: draftFormat === 'blog' ? 'blog' : 'social',
           title,
           body: sent.post,
         });
-        setSaved({ id: created.content_id, ...sent });
+        setSaved({ id: created.content_id, updatedAt: created.updated_at, ...sent });
       }
       void queryClient.invalidateQueries({ queryKey: ['content'] });
     } catch (err) {
+      if (saved && !saved.conflict && err instanceof ApiError && err.status === 409) {
+        setSaved({ ...saved, conflict: true });
+        setError('The saved piece changed elsewhere. Your edits are still here. Save them as new content or open the latest version.');
+        return;
+      }
       // The record was deleted elsewhere, so the next save makes a new one.
-      if (saved && err instanceof ApiError && err.status === 404) setSaved(null);
+      if (saved && !saved.conflict && err instanceof ApiError && err.status === 404) setSaved(null);
       setError((err as Error).message);
     } finally {
       setContentState('idle');
@@ -328,19 +333,19 @@ export default function Compose(): ReactElement {
               >
                 {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved ✓' : 'Save to voice'}
               </button>
-              {(!saved || unsavedEdits) && (
+              {(!saved || saved.conflict || unsavedEdits) && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => void saveAsContent()}
                   disabled={busy || savingContent || editedPost.trim().length === 0}
                 >
-                  {savingContent ? 'Saving…' : saved ? 'Update content' : 'Save as content'}
+                  {savingContent ? 'Saving…' : saved?.conflict ? 'Save as new content' : saved ? 'Update content' : 'Save as content'}
                 </button>
               )}
               {saved && (
                 <Link to={`/content/${saved.id}`} className="btn-link text-sm">
-                  {unsavedEdits ? 'Open saved content →' : 'Saved to content. Open it →'}
+                  {saved.conflict ? 'Open latest version →' : unsavedEdits ? 'Open saved content →' : 'Saved to content. Open it →'}
                 </Link>
               )}
             </div>

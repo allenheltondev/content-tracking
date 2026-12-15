@@ -11,7 +11,7 @@ the live surface and nothing enforced it.
 
 - **Base URL:** the `ContentTrackingApiBaseUrl` stack output. Shape:
   `https://<api-id>.execute-api.us-east-1.amazonaws.com/v1`.
-- **Authentication:** every route requires an `Authorization: Bearer <token>`
+- **Authentication:** routes outside `/public/` require an `Authorization: Bearer <token>`
   header. The credential is one of:
   - a **Cognito id token** issued by the `RSCUserPool` (the dashboard), or
   - an **API key** — a long-lived HMAC credential for automation (see
@@ -909,6 +909,15 @@ Update editable fields (`title`, `slug`, `type`, `source`, `status`,
 `description`, `content_markdown`, `tags`, `categories`, `canonical_url`,
 `publish_date`). A `null` clears a clearable field. `campaign_id` is routed
 through attach/detach (a `null` detaches) rather than a plain write.
+
+For optimistic concurrency, pass the original `updated_at` as
+`expected_updated_at`. A conflicting edit returns 409, including during a
+slug rename. Send sponsorship changes separately from versioned edits.
+
+The version check is optional. The blog GitHub Action omits `expected_updated_at`
+and treats the repository as the source of truth. Copy accepted edits into
+the source Markdown before pushing. The next sync of that post can overwrite
+changes made only in Booked.
 
 Changing `slug` moves the slug-ownership row in the same transaction as the
 update. `409` when another piece already has the new slug, and nothing is
@@ -1946,12 +1955,53 @@ Example success body:
 
 ---
 
+## Campaign draft review
+
+Use `GET /campaigns/{campaignId}/review` as the creator. The response includes
+`revision`, `drafts`, `threads` and, while shared, `token` and `expires` (epoch
+milliseconds). The first draft is the linked piece's saved Markdown. Social
+drafts live with this review and are separate from published URL tracking.
+
+Send `PUT` to the same path with the current `revision` and an `action`.
+
+- `share` creates a new 30-day link and replaces any previous token.
+  `revoke` disables the current link. Share the dashboard URL
+  `/review/{campaignId}#{token}`. Anyone with it can read all feedback
+  and future edits to these drafts while the link is active. Detaching the
+  piece permanently invalidates the link, even if the same piece is relinked.
+- `post` saves a social draft with `title` and `text`. Include `draftId` to edit.
+- `deletePost` removes a social draft by `draftId` together with its feedback.
+  `clearClosed` permanently removes closed threads to reclaim storage.
+- `reply` takes `threadId` and `text`. Use `resolve` for a comment or
+  `accept` / `reject` for a suggestion with the same `threadId`.
+
+Reviewers use `GET` and `PUT /public/reviews/{campaignId}` with the URL
+fragment as the `X-Review-Token` header. Omit the Authorization header. The token grants read and feedback access only. Include
+a required self-reported `email` and optional `author` name on every write.
+Only the creator sees email addresses. All reviewers see feedback and approval
+names, with “Reviewer” as the fallback. Use `approve` with `draftId` and
+`version` to mark one draft as good. Each email counts once per draft.
+Approvals apply only to the matching title and text. Saved edits are shared
+immediately. Reviewers can `reply`, or submit
+`comment` and `suggest` with `draftId`, draft `version`, zero-based UTF-16
+`start`, exact selected `quote` (up to 2,000 characters) and `text` (up to
+4,000 characters). Empty replacement text proposes deletion.
+
+Writes return 204. Fetch again for the next revision. A stale revision or
+changed selection returns 409. Accepting an edit shifts subsequent selections
+and marks overlapping selections stale. After other saves, a selection
+remains valid if its quote is still at its offset or has a unique match. Invalid, expired or revoked links return 404.
+The review is stored as one bounded item. Public submissions stop at
+240,000 serialized bytes to reserve space for creator decisions.
+
+---
+
 ## Public campaign report link
 
 Each campaign gets one stable sponsor link once its first report is
 generated: `/public/campaign-reports/{token}`. The token is 22 base64url
-characters and is the only credential. These are the only routes without
-an `Authorization` header (the API Gateway events set `Authorizer: NONE`).
+characters and is the only credential. These routes omit
+the `Authorization` header (the API Gateway events set `Authorizer: NONE`).
 Both answer with a redirect or a small HTML page, never JSON.
 
 ### GET /public/campaign-reports/{token}

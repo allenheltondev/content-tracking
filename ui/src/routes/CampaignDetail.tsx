@@ -702,17 +702,24 @@ export default function CampaignDetail(): ReactElement {
       )}
 
       {activeTab === 'draft' && (
-        <CampaignDraftTab
-          apiFetch={apiFetch}
-          campaign={campaign}
-          brief={bundle.brief}
-          draft={bundle.draft}
-          onDraftChange={(draft) => {
-            queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) =>
-              prev ? { ...prev, draft } : prev,
-            );
-          }}
-        />
+        <>
+          {campaign.content_id && (
+            <Link className="btn-link" to={`/content/${campaign.content_id}?tab=review`}>
+              Review drafts and feedback →
+            </Link>
+          )}
+          <CampaignDraftTab
+            apiFetch={apiFetch}
+            campaign={campaign}
+            brief={bundle.brief}
+            draft={bundle.draft}
+            onDraftChange={(draft) => {
+              queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) =>
+                prev ? { ...prev, draft } : prev,
+              );
+            }}
+          />
+        </>
       )}
 
       <InstallExtensionModal

@@ -1,3 +1,4 @@
+import { registerDraftReviewRoutes } from "./routes/draft-review.mjs";
 import { Router } from "@aws-lambda-powertools/event-handler/http";
 import { registerVendorRoutes } from "./routes/vendors.mjs";
 import { registerCampaignRoutes } from "./routes/campaigns.mjs";
@@ -26,7 +27,7 @@ import { registerVoiceRoutes } from "./routes/voice.mjs";
 import { registerFeedRoutes } from "./routes/feeds.mjs";
 import { registerAgentRoutes } from "./routes/agent.mjs";
 import { logger } from "./services/logger.mjs";
-import { jsonResponse } from "./services/http-handler.mjs";
+import { jsonResponse, requestLogPath } from "./services/http-handler.mjs";
 import { ApiError } from "./services/errors.mjs";
 
 export const app = new Router();
@@ -45,6 +46,7 @@ registerRevenueRoutes(app);
 registerInsightsRoutes(app);
 registerVendorReportRoutes(app);
 registerCampaignReportRoutes(app);
+registerDraftReviewRoutes(app);
 registerProfileRoutes(app);
 registerCrosspostSettingsRoutes(app);
 registerMediaKitRoutes(app);
@@ -69,7 +71,7 @@ registerAgentRoutes(app);
 // treated that as fatal.
 app.notFound((_err, { event }) => {
   const method = event?.httpMethod || event?.requestContext?.http?.method;
-  const path = event?.path || event?.requestContext?.http?.path;
+  const path = requestLogPath(event);
   logger.warn("Route not matched", { method, path });
   return jsonResponse(404, { message: `No route registered for ${method} ${path}` });
 });
@@ -80,7 +82,7 @@ app.notFound((_err, { event }) => {
 // CloudWatch.
 app.errorHandler(Error, (err, { event }) => {
   const method = event?.httpMethod || event?.requestContext?.http?.method;
-  const path = event?.path || event?.requestContext?.http?.path;
+  const path = requestLogPath(event);
 
   if (err instanceof ApiError) {
     logger.warn("handler mapped error", {

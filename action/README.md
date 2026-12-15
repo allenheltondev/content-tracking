@@ -9,6 +9,14 @@ comment for anything off the diff. The full plan lives in
 Phase B (this Action). Phase A (the API surface it drives) already shipped in the
 Booked stack.
 
+## Keeping edits made in Booked
+
+The blog repository is the source of truth. When the Action syncs a post,
+it sends the repository version without checking Booked’s `updated_at`.
+**Copy edits accepted in Booked into the Markdown file before the next push.**
+Otherwise the next sync of that post can overwrite them. Accepting a suggestion
+in Booked does not commit it to GitHub.
+
 ## What it does
 
 Two modes, meant for two workflows in the same blog repo: `review` (default) on

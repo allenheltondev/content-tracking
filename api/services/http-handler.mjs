@@ -14,7 +14,7 @@ import { ApiError, BadRequestError } from "./errors.mjs";
 // for local invocations where the env var isn't populated.
 const CORS_HEADERS = {
   "access-control-allow-origin": process.env.CORS_ALLOWED_ORIGIN || "*",
-  "access-control-allow-headers": "authorization,content-type,idempotency-key",
+  "access-control-allow-headers": "authorization,content-type,idempotency-key,x-review-token",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 };
 
@@ -23,11 +23,17 @@ const JSON_HEADERS = {
   ...CORS_HEADERS,
 };
 
+// Shared review links carry a bearer credential in the final segment.
+export function requestLogPath(event) {
+  const path = event?.path || event?.requestContext?.http?.path;
+  return path?.replace(/(\/public\/reviews\/[^/]+\/).*/, "$1[redacted]");
+}
+
 export function createHttpRouterHandler({ app, handlerName }) {
   return async (event, context) => {
     const correlationId = getCorrelationId(event);
     const method = event.httpMethod || event?.requestContext?.http?.method;
-    const path = event.path || event?.requestContext?.http?.path;
+    const path = requestLogPath(event);
     logger.appendKeys({ correlationId, handler: handlerName, method, path });
     logger.info("request received");
 

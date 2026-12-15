@@ -208,6 +208,13 @@ export function validateContentUpdate(body) {
   if (body.source !== undefined) out.source = validateSource(body.source);
   if (body.status !== undefined) out.status = validateStatus(body.status);
   applyOptionalFields(out, body, { update: true });
+  if (body.expected_updated_at !== undefined) {
+    if (typeof body.expected_updated_at !== "string" || !body.expected_updated_at ||
+        out.campaignId !== undefined || !Object.keys(out).length) {
+      throw new BadRequestError("expected_updated_at requires a content edit without a campaign change.");
+    }
+    out.expectedUpdatedAt = body.expected_updated_at;
+  }
   return out;
 }
 
