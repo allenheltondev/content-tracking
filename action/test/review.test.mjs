@@ -6,6 +6,7 @@ function fakeClient(overrides = {}) {
   const calls = [];
   const base = {
     findBySlug: async () => null,
+    matchDraft: async () => null,
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
     startReview: async (id, platform) => { calls.push(['startReview', id, platform]); return { id: 'R1', status: 'pending' }; },
@@ -163,4 +164,43 @@ test('renderSummary surfaces the lens notes alongside the verdict', () => {
 
   assert.match(md, /Suggestions raised per lens: readability 2/);
   assert.match(md, /The on-voice lens did not run/);
+});
+
+const MATCH = { content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'It covers Acme Topics.' };
+
+test('reviewPost claims a campaign draft when the slug is unknown, and gives it the post slug', async () => {
+  const asked = [];
+  const { client, calls } = fakeClient({ matchDraft: async (p) => { asked.push(p); return MATCH; } });
+  const post = { slug: 'building-with-acme', title: 'Building with Acme', body: 'b'.repeat(5000), description: 'd', tags: ['acme'] };
+  const res = await reviewPost(client, post, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(asked[0], { title: post.title, slug: post.slug, description: 'd', tags: ['acme'], excerpt: 'b'.repeat(4000) });
+  assert.deepEqual(calls[0], ['update', 'C7', { content_markdown: post.body, title: post.title, slug: post.slug }]);
+  assert.equal(res.contentId, 'C7');
+  assert.deepEqual(res.campaign, { claimed: true, name: 'Acme launch', reason: 'It covers Acme Topics.' });
+});
+
+test('reviewPost does not ask for a match once the slug resolves, and leaves the slug alone', async () => {
+  let asked = 0;
+  const { client, calls } = fakeClient({
+    findBySlug: async () => ({ content_id: 'C7', campaign_id: 'K1' }),
+    matchDraft: async () => { asked += 1; return MATCH; },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(asked, 0);
+  assert.deepEqual(calls[0][2], { content_markdown: 'b', title: 'X' });
+  assert.deepEqual(res.campaign, { claimed: false });
+});
+
+test('reviewPost fails rather than create a duplicate when matching errors', async () => {
+  const { client, calls } = fakeClient({ matchDraft: async () => { throw new Error('Bedrock call failed'); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /Bedrock call failed/);
+  assert.equal(calls.length, 0);
+});
+
+test('renderSummary says which campaign a post was filed under', () => {
+  const md = renderSummary([{ path: 'p/a.md', review: {}, summary: [], campaign: { claimed: true, name: 'Acme launch', reason: 'It covers Acme Topics.' } }]);
+  assert.match(md, /Filed under the campaign \*\*Acme launch\*\*, replacing its empty draft\. It covers Acme Topics\. If that is wrong, unlink it in Booked\./);
+  const later = renderSummary([{ path: 'p/a.md', review: {}, summary: [], campaign: { claimed: false } }]);
+  assert.match(later, /linked to a campaign in Booked/);
 });

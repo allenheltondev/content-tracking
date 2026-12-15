@@ -240,6 +240,44 @@ const QA_TOP_K_DEFAULT = 8;
 // Validates POST /content/ask. Returns { question, topK, contentId?, type? }.
 // top_k bounds how many chunks feed the model; content_id (optional) scopes the
 // search to one piece, and type (optional) to one content type.
+// How much of a post's opening text the matcher reads. Longer input is cut,
+// not rejected: the caller sends what it has.
+const MATCH_EXCERPT_MAX = 4000;
+
+// Body of POST /content/match-draft: what a post from the blog repo looks
+// like, for matching it to a campaign's waiting draft.
+export function validateDraftMatch(body) {
+  requireObject(body);
+  const out = { title: validateTitle(body.title) };
+  if (body.slug !== undefined && body.slug !== null) out.slug = validateSlug(body.slug);
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== "string" || body.description.length > DESCRIPTION_MAX) {
+      throw new BadRequestError(`description must be a string up to ${DESCRIPTION_MAX} chars`);
+    }
+    out.description = body.description;
+  }
+  if (body.tags !== undefined && body.tags !== null) out.tags = validateTagArray(body.tags, "tags");
+  if (body.excerpt !== undefined && body.excerpt !== null) {
+    if (typeof body.excerpt !== "string") throw new BadRequestError("excerpt must be a string");
+    out.excerpt = body.excerpt.slice(0, MATCH_EXCERPT_MAX);
+  }
+  return out;
+}
+
+// `found` is findCampaignDraftFor's result: { content, campaign, reason } or null.
+export function formatDraftMatch(found) {
+  if (!found) return { match: null };
+  return {
+    match: {
+      content_id: found.content.contentId,
+      title: found.content.title,
+      campaign_id: found.campaign.campaignId,
+      campaign_name: found.campaign.name,
+      reason: found.reason,
+    },
+  };
+}
+
 export function validateContentQuestion(body) {
   requireObject(body);
 

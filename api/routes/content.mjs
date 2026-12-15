@@ -39,10 +39,13 @@ import {
   formatContent,
   formatContentAnswer,
   formatContentSummary,
+  formatDraftMatch,
   validateContentCreate,
   validateContentQuestion,
   validateContentUpdate,
+  validateDraftMatch,
 } from "../validation/content.mjs";
+import { findCampaignDraftFor } from "../services/draft-match.mjs";
 
 // Content catalog CRUD. Every route resolves the tenant from the authorizer
 // sub (requireTenantId) and passes it as the first argument to the domain,
@@ -64,6 +67,17 @@ export function registerContentRoutes(app) {
     const item = await createContent(tenantId, fields);
     return jsonResponse(201, await contentView(tenantId, item));
   }));
+
+  // POST /content/match-draft — which campaign draft, if any, a post from the
+  // blog repo should fill. Every new campaign starts an empty draft; this lets
+  // a CI hook land the real post on it. Reads only, so a retry just re-runs.
+  // Publisher-scoped (dashboard OR API key). `match` is null when nothing
+  // clearly fits, and the caller creates a new piece as before.
+  app.post("/content/match-draft", async ({ event }) => {
+    const tenantId = requirePublisherTenantId(event);
+    const post = validateDraftMatch(parseBody(event));
+    return jsonResponse(200, formatDraftMatch(await findCampaignDraftFor(tenantId, post)));
+  });
 
   // POST /content/ask — RAG Q&A over the tenant's content catalog. Embeds the
   // question, retrieves the nearest chunks from the vector index (tenant-

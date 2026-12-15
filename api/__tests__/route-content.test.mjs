@@ -34,6 +34,7 @@ jest.unstable_mockModule("../services/bedrock/qa.mjs", () => ({
   answerContentQuestion: jest.fn(),
 }));
 // Content cross-post collaborators (POST /content/:id/crosspost).
+jest.unstable_mockModule("../services/draft-match.mjs", () => ({ findCampaignDraftFor: jest.fn() }));
 jest.unstable_mockModule("../domain/tenant.mjs", () => ({ getTenant: jest.fn() }));
 jest.unstable_mockModule("../services/blog-credentials.mjs", () => ({ getBlogCredentials: jest.fn() }));
 jest.unstable_mockModule("../services/parse-blog.mjs", () => ({ transformBlogForPlatform: jest.fn() }));
@@ -462,6 +463,39 @@ describe("POST /content/ask", () => {
 });
 
 describe("automation surface (API key)", () => {
+  test("POST /content/match-draft returns the campaign draft a post should fill", async () => {
+    const { findCampaignDraftFor } = await import("../services/draft-match.mjs");
+    findCampaignDraftFor.mockResolvedValue({
+      content: { contentId: "C9", title: "Acme launch" },
+      campaign: { campaignId: "K1", name: "Acme launch" },
+      reason: "About Acme's product.",
+    });
+    const res = await routes["POST /content/match-draft"](
+      ctx({ body: { title: "Building with Acme", slug: "building-with-acme", excerpt: "x".repeat(9000) }, authSource: "apikey" }),
+    );
+    const [tenant, post] = findCampaignDraftFor.mock.calls[0];
+    expect(tenant).toBe(SUB);
+    expect(post).toMatchObject({ title: "Building with Acme", slug: "building-with-acme" });
+    expect(post.excerpt).toHaveLength(4000);
+    expect(JSON.parse(res.body).match).toEqual({
+      content_id: "C9",
+      title: "Acme launch",
+      campaign_id: "K1",
+      campaign_name: "Acme launch",
+      reason: "About Acme's product.",
+    });
+  });
+
+  test("POST /content/match-draft answers null when nothing fits, and needs a title", async () => {
+    const { findCampaignDraftFor } = await import("../services/draft-match.mjs");
+    findCampaignDraftFor.mockResolvedValue(null);
+    const res = await routes["POST /content/match-draft"](ctx({ body: { title: "Mine" } }));
+    expect(JSON.parse(res.body)).toEqual({ match: null });
+    await expect(routes["POST /content/match-draft"](ctx({ body: {} }))).rejects.toThrow(/title/);
+    await expect(routes["POST /content/match-draft"](ctx({ body: { title: "x" }, authSource: "sibling" })))
+      .rejects.toThrow(/dashboard sign-in or an API key/);
+  });
+
   test("GET /content/by-slug/:slug resolves a slug to its content", async () => {
     findContentBySlug.mockResolvedValue({ contentId: "C1", slug: "my-post", title: "My Post", tags: [] });
     const res = await routes["GET /content/by-slug/:slug"](ctx({ params: { slug: "my-post" } }));

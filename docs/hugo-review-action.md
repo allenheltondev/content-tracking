@@ -17,6 +17,10 @@ Status: **Phases A and B landed** — the backend enablers and the Action itself
 - **Content identity:** look up by **slug** — the Action resolves a post's Hugo
   slug to its Booked content record to decide create-vs-update. No changes to
   your post files.
+- **Campaign drafts:** a slug miss is followed by `POST /content/match-draft`,
+  which matches the post to the empty draft a campaign started, so a sponsored
+  post lands on its campaign's piece. See the action README, "Finding the
+  record".
 - **Scope (first cut):** runs on `pull_request`, one-directional (Booked → PR).
   Publish-on-merge and two-way sync (a committed suggestion flowing back to mark
   the app suggestion accepted) are later.

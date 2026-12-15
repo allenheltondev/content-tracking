@@ -18,6 +18,7 @@ function fakeClient(overrides = {}) {
   const calls = [];
   const base = {
     findBySlug: async () => null,
+    matchDraft: async () => null,
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
   };
@@ -177,4 +178,23 @@ test('a real Hugo post publishes with its date as the voice anchor', async () =>
   // The body is everything after the front-matter block, blank line included —
   // the same string the review's suggestion offsets index into.
   assert.equal(payload.content_markdown, '\nThe body.');
+});
+
+test('publishPost fills a campaign draft for a post that skipped review, keeping it sponsored', async () => {
+  const { client, calls } = fakeClient({
+    matchDraft: async () => ({ content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'r' }),
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+
+  assert.equal(res.created, false);
+  assert.equal(res.contentId, 'C7');
+  assert.equal(res.campaignName, 'Acme launch');
+  assert.deepEqual(calls[0].slice(0, 2), ['update', 'C7']);
+  assert.equal(calls[0][2].slug, 'my-post');
+  assert.equal('source' in calls[0][2], false);
+});
+
+test('an update never sends source, so a sponsored record stays sponsored', () => {
+  assert.equal('source' in contentPayload(POST, { forUpdate: true }), false);
+  assert.equal(contentPayload(POST).source, 'owned');
 });

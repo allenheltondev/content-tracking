@@ -1,17 +1,25 @@
+import { resolveContent } from './resolve.mjs';
 import { buildSuggestion, isInlineable, suggestionCommentBody } from './offsets.mjs';
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Upserts a post by slug, runs a review, and polls it to completion. Returns
-// the contentId, the terminal review, and its suggestions. Polling is
-// attempts-bounded (and `sleep` is injectable) so a stuck review can't hang the
-// job and tests run instantly.
+// Upserts a post (by slug, or onto the campaign draft waiting for it), runs a
+// review, and polls it to completion. Returns the contentId, the terminal
+// review, its suggestions, and `campaign` when the record belongs to one.
+// Polling is attempts-bounded (and `sleep` is injectable) so a stuck review
+// can't hang the job and tests run instantly.
 export async function reviewPost(client, post, opts = {}) {
   const { attempts = 60, pollMs = 3000, sleep = defaultSleep, platform } = opts;
 
-  const existing = await client.findBySlug(post.slug);
-  const content = existing
-    ? await client.updateContent(existing.content_id, { content_markdown: post.body, title: post.title })
+  const { record, match } = await resolveContent(client, post);
+  const content = record
+    ? await client.updateContent(record.content_id, {
+        content_markdown: post.body,
+        title: post.title,
+        // A claimed campaign draft takes the post's slug, so later runs and
+        // the publish step find it by slug.
+        ...(match ? { slug: post.slug } : {}),
+      })
     : await client.createContent({
         slug: post.slug,
         title: post.title,
@@ -20,6 +28,7 @@ export async function reviewPost(client, post, opts = {}) {
         status: 'draft',
         content_markdown: post.body,
       });
+  const campaign = campaignNote(record, match);
 
   const contentId = content.content_id;
   const started = await client.startReview(contentId, platform);
@@ -46,7 +55,7 @@ export async function reviewPost(client, post, opts = {}) {
   // comments alongside the new review's output.
   const result = await client.getSuggestions(contentId);
   const suggestions = (result?.suggestions ?? []).filter((s) => s.review_id === started.id);
-  return { contentId, review: result?.review ?? review, suggestions };
+  return { contentId, review: result?.review ?? review, suggestions, campaign };
 }
 
 // Turns the review's suggestions into GitHub review comments. Each becomes a
@@ -136,6 +145,21 @@ export function lensNotes(review) {
   return lines;
 }
 
+// What to tell the author about the campaign a record belongs to. `name` and
+// `reason` are known only on the run that claims a campaign draft; after that
+// the record is found by slug and carries just the link.
+export function campaignNote(record, match) {
+  if (match) return { claimed: true, name: match.campaign_name, reason: match.reason };
+  return record?.campaign_id ? { claimed: false } : null;
+}
+
+function campaignLine(campaign) {
+  if (!campaign) return null;
+  if (!campaign.claimed) return 'This post is linked to a campaign in Booked.';
+  const why = campaign.reason ? ` ${campaign.reason}` : '';
+  return `Filed under the campaign **${campaign.name}**, replacing its empty draft.${why} If that is wrong, unlink it in Booked.`;
+}
+
 // Hidden marker so re-runs find and update the prior summary comment instead of
 // stacking new ones.
 export const SUMMARY_MARKER = '<!-- booked-content-review -->';
@@ -149,9 +173,11 @@ export const SUMMARY_MARKER = '<!-- booked-content-review -->';
 export function renderSummary(perFile, failures = []) {
   const lines = [SUMMARY_MARKER, '## Content review'];
 
-  for (const { path, review, summary } of perFile) {
+  for (const { path, review, summary, campaign } of perFile) {
     const verdict = review?.lenses?.verdict ? ` — **${String(review.lenses.verdict).replace(/_/g, ' ')}**` : '';
     lines.push('', `### \`${path}\`${verdict}`);
+    const linked = campaignLine(campaign);
+    if (linked) lines.push('', linked);
     if (review?.summary) lines.push('', review.summary);
     lines.push(...lensNotes(review));
     if (summary.length > 0) {

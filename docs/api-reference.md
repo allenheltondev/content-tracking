@@ -909,6 +909,44 @@ through attach/detach (a `null` detaches) rather than a plain write.
 Delete a piece and its children. Falls back to deleting a legacy blog row when
 there is no content row. `204 No Content`.
 
+### POST /content/match-draft
+
+Finds the campaign draft a post should fill. Every new campaign starts an
+empty draft piece; this lets a CI hook land the real post on it instead of
+creating a second, unlinked piece. Read-only.
+
+**Authentication:** Cognito or API key.
+
+**Request body:**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `title` | string | yes | 1-300 chars |
+| `slug` | string | no | kebab-case |
+| `description` | string | no | <=1000 chars |
+| `tags` | string[] | no | |
+| `excerpt` | string | no | Opening text of the post. Cut to 4000 chars |
+
+**Response:** `200`
+
+```json
+{
+  "match": {
+    "content_id": "01J...",
+    "title": "Acme launch",
+    "campaign_id": "01J...",
+    "campaign_name": "Acme launch",
+    "reason": "The post covers Acme Topics, which the brief asks for."
+  }
+}
+```
+
+`match` is `null` when no draft clearly fits. Candidates are drafts with no
+body, linked to a campaign that is not completed, among the tenant's 100 most
+recent pieces (at most 10). A model compares the post with each campaign's
+name, sponsor, dates and brief summary, and only a high-confidence pick is
+returned. With no candidates there is no model call. A model failure is `502`.
+
 ### POST /content/ask
 
 RAG Q&A grounded in the creator's content catalog. Body `{ question, top_k?,

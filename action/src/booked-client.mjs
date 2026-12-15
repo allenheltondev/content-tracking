@@ -57,6 +57,18 @@ export function createClient({ apiUrl, apiKey, fetchImpl = fetch }) {
         throw err;
       }
     },
+    // The campaign draft this post should fill, or null when none clearly
+    // fits. A 404 is a deployment from before campaigns started drafts, where
+    // there is nothing to match.
+    async matchDraft(post) {
+      try {
+        const res = await call('POST', '/content/match-draft', post);
+        return res?.match ?? null;
+      } catch (err) {
+        if (err.status === 404) return null;
+        throw err;
+      }
+    },
     createContent(fields) { return call('POST', '/content', fields); },
     updateContent(id, fields) { return call('PATCH', `/content/${id}`, fields); },
     startReview(id, platform) { return call('POST', `/content/${id}/reviews`, platform ? { platform } : undefined); },
