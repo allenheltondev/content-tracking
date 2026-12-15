@@ -120,6 +120,23 @@ describe('Compose: save as content', () => {
     });
   });
 
+  it('sends the same shortened title on update as on create', async () => {
+    renderCompose();
+    fireEvent.change(selects()[0], { target: { value: 'blog' } });
+    const body = await compose('Queues', 'A long post.', 'T'.repeat(301));
+    vi.mocked(createContent).mockResolvedValueOnce({ content_id: 'C1' } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Save as content' }));
+    await screen.findByRole('link', { name: /Saved to content/ });
+
+    fireEvent.change(body, { target: { value: 'Edited body.' } });
+    vi.mocked(updateContent).mockResolvedValueOnce({ content_id: 'C1' } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Update content' }));
+    await waitFor(() => expect(updateContent).toHaveBeenCalled());
+    const created = vi.mocked(createContent).mock.calls[0][1].title;
+    expect(created).toHaveLength(300);
+    expect(vi.mocked(updateContent).mock.calls[0][2].title).toBe(created);
+  });
+
   it('goes back to creating when the saved record is gone', async () => {
     renderCompose();
     const body = await compose('Queues', 'First text');

@@ -15,7 +15,7 @@ import {
 import { streamGenerate, streamingEnabled } from '../api/stream';
 import type { VoiceFormat } from '../api/types';
 import CopyButton from '../components/CopyButton';
-import { startDraft, titleFrom } from '../lib/startDraft';
+import { draftTitle, startDraft, titleFrom } from '../lib/startDraft';
 import Markdown from '../components/MarkdownLazy';
 
 // "blog" is inherently long-form, so it pins the format.
@@ -159,7 +159,7 @@ export default function Compose(): ReactElement {
     // The text this request carries. The draft stays editable while it is
     // in flight, so the result is recorded against this, not the live text.
     const sent = { title: editedTitle, post: editedPost };
-    const title = sent.title.trim() || titleFrom(draftMeta?.topic || sent.post);
+    const title = draftTitle(sent.title) || titleFrom(draftMeta?.topic || sent.post);
     setContentState('saving');
     setError(null);
     try {

@@ -23,6 +23,12 @@ export function titleFrom(text: string, max = 80): string {
   return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }
 
+// A title the API accepts: trimmed and cut to its length limit. Create and
+// update both go through this, so a title that saved once keeps saving.
+export function draftTitle(title: string): string {
+  return title.trim().slice(0, TITLE_MAX);
+}
+
 // The server keeps this prefix for the drafts it creates with a campaign and
 // refuses it on any other piece (see campaignDraftSlug in the API).
 const RESERVED_SLUG_PREFIX = 'campaign-draft-';
@@ -41,7 +47,7 @@ export function draftSlug(title: string, suffix?: string): string {
 // so when the title's slug is taken the draft gets a short suffix; it is a
 // draft, and the slug can be edited before it is published.
 export async function startDraft(apiFetch: ApiFetch, seed: DraftSeed): Promise<Content> {
-  const title = seed.title.trim().slice(0, TITLE_MAX);
+  const title = draftTitle(seed.title);
   const params = {
     type: seed.type,
     source: 'owned' as const,
