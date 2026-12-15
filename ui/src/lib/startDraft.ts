@@ -23,9 +23,17 @@ export function titleFrom(text: string, max = 80): string {
   return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }
 
-function draftSlug(title: string, suffix?: string): string {
-  const base = slugify(title).slice(0, SLUG_MAX - 8).replace(/-+$/, '') || 'draft';
-  return suffix ? `${base}-${suffix}` : base;
+// The server keeps this prefix for the drafts it creates with a campaign and
+// refuses it on any other piece (see campaignDraftSlug in the API).
+const RESERVED_SLUG_PREFIX = 'campaign-draft-';
+
+// Exported for its test.
+export function draftSlug(title: string, suffix?: string): string {
+  const base = slugify(title).slice(0, SLUG_MAX - 16).replace(/-+$/, '') || 'draft';
+  const slug = suffix ? `${base}-${suffix}` : base;
+  // A title like "Campaign draft review" would land in the reserved
+  // namespace, so it moves out of it before the first request.
+  return slug.startsWith(RESERVED_SLUG_PREFIX) ? `post-${slug}` : slug;
 }
 
 // Starts a draft piece of content from somewhere else in the app (a Radar

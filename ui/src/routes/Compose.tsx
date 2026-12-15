@@ -2,7 +2,8 @@ import type { FormEvent, ReactElement } from 'react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useApiFetch } from '../auth/useApiFetch';
+import { ApiError, useApiFetch } from '../auth/useApiFetch';
+import { updateContent } from '../api/content';
 import { useAuth } from '../auth/useAuth';
 import {
   PLATFORM_CHAR_LIMITS,
@@ -40,6 +41,12 @@ function PlatformSelect({
   );
 }
 
+interface DraftMeta {
+  topic: string;
+  platform: string;
+  format: VoiceFormat;
+}
+
 export default function Compose(): ReactElement {
   const apiFetch = useApiFetch();
   const { getAccessToken } = useAuth();
@@ -62,20 +69,36 @@ export default function Compose(): ReactElement {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [preview, setPreview] = useState(false);
   const [contentState, setContentState] = useState<'idle' | 'saving'>('idle');
-  const [savedContentId, setSavedContentId] = useState<string | null>(null);
+  // What the draft on screen was generated from. The form above can change
+  // for the next run; the draft keeps the values it was made with.
+  const [draftMeta, setDraftMeta] = useState<DraftMeta | null>(null);
+  // The content record this draft was saved to, and the text it holds. The
+  // record stays the draft's record through later edits; comparing the text
+  // says whether those edits still need saving.
+  const [saved, setSaved] = useState<{ id: string; title: string; post: string } | null>(null);
 
   const effectiveFormat = formatFor(platform, format);
   const trimmed = topic.trim();
-  const limit = effectiveFormat === 'social' ? PLATFORM_CHAR_LIMITS[platform] : undefined;
+  const draftFormat = draftMeta?.format ?? effectiveFormat;
+  const draftPlatform = draftMeta?.platform ?? platform;
+  const savingContent = contentState === 'saving';
+  const unsavedEdits = saved !== null && (saved.title !== editedTitle || saved.post !== editedPost);
+  const limit = draftFormat === 'social' ? PLATFORM_CHAR_LIMITS[draftPlatform] : undefined;
   const over = limit !== undefined && editedPost.length > limit;
   const composedText = editedTitle ? `${editedTitle}\n\n${editedPost}` : editedPost;
 
   const runCompose = async (): Promise<void> => {
-    if (trimmed.length === 0 || busy) return;
+    // A save in flight belongs to the draft on screen, so a new one waits.
+    if (trimmed.length === 0 || busy || savingContent) return;
     setBusy(true);
     setError(null);
-    setSaveState('idle');
-    setSavedContentId(null);
+    const meta: DraftMeta = { topic: trimmed, platform, format: effectiveFormat };
+    // A new draft is a new piece: it no longer belongs to the saved record.
+    const startNewDraft = (): void => {
+      setDraftMeta(meta);
+      setSaved(null);
+      setSaveState('idle');
+    };
     const body = {
       mode: 'compose',
       topic: trimmed,
@@ -86,6 +109,7 @@ export default function Compose(): ReactElement {
     try {
       if (streamingEnabled()) {
         // Stream tokens in live — the draft types itself out.
+        startNewDraft();
         setEditedTitle('');
         setEditedPost('');
         setHasDraft(true);
@@ -103,6 +127,7 @@ export default function Compose(): ReactElement {
           format: effectiveFormat,
           guidance: guidance.trim() || undefined,
         });
+        startNewDraft();
         setEditedPost(res.post);
         setEditedTitle(res.title ?? '');
         setHasDraft(true);
@@ -123,25 +148,36 @@ export default function Compose(): ReactElement {
     if (next.post !== undefined) setEditedPost(next.post);
     if (next.title !== undefined) setEditedTitle(next.title);
     setSaveState('idle');
-    setSavedContentId(null);
   };
 
   // Keeps the draft as a piece of content, so it shows up in the catalog and
   // on the calendar and can be reviewed and published from there. A blog
-  // draft becomes a blog post; anything else is a social piece.
+  // draft becomes a blog post; anything else is a social piece. The first
+  // save creates the record and later saves update that same record.
   const saveAsContent = async (): Promise<void> => {
-    if (editedPost.trim().length === 0) return;
+    if (editedPost.trim().length === 0 || savingContent) return;
+    // The text this request carries. The draft stays editable while it is
+    // in flight, so the result is recorded against this, not the live text.
+    const sent = { title: editedTitle, post: editedPost };
+    const title = sent.title.trim() || titleFrom(draftMeta?.topic || sent.post);
     setContentState('saving');
     setError(null);
     try {
-      const created = await startDraft(apiFetch, {
-        type: effectiveFormat === 'blog' ? 'blog' : 'social',
-        title: editedTitle.trim() || titleFrom(trimmed || editedPost),
-        body: editedPost,
-      });
+      if (saved) {
+        await updateContent(apiFetch, saved.id, { title, content_markdown: sent.post });
+        setSaved({ id: saved.id, ...sent });
+      } else {
+        const created = await startDraft(apiFetch, {
+          type: draftFormat === 'blog' ? 'blog' : 'social',
+          title,
+          body: sent.post,
+        });
+        setSaved({ id: created.content_id, ...sent });
+      }
       void queryClient.invalidateQueries({ queryKey: ['content'] });
-      setSavedContentId(created.content_id);
     } catch (err) {
+      // The record was deleted elsewhere, so the next save makes a new one.
+      if (saved && err instanceof ApiError && err.status === 404) setSaved(null);
       setError((err as Error).message);
     } finally {
       setContentState('idle');
@@ -156,8 +192,8 @@ export default function Compose(): ReactElement {
     try {
       await createVoiceSample(apiFetch, {
         text: composedText,
-        platform,
-        format: effectiveFormat,
+        platform: draftPlatform,
+        format: draftFormat,
         source: 'generated',
       });
       setSaveState('saved');
@@ -221,7 +257,7 @@ export default function Compose(): ReactElement {
           />
         </label>
 
-        <button type="submit" className="btn btn-primary" disabled={busy || trimmed.length === 0}>
+        <button type="submit" className="btn btn-primary" disabled={busy || savingContent || trimmed.length === 0}>
           {busy ? 'Composing…' : hasDraft ? 'Compose again' : 'Compose'}
         </button>
       </form>
@@ -233,7 +269,7 @@ export default function Compose(): ReactElement {
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-foreground">Draft</h2>
             <div className="flex items-center gap-2">
-              {effectiveFormat === 'blog' && !busy && editedPost.length > 0 && (
+              {draftFormat === 'blog' && !busy && editedPost.length > 0 && (
                 <button
                   type="button"
                   className="btn-link text-xs"
@@ -243,12 +279,12 @@ export default function Compose(): ReactElement {
                 </button>
               )}
               <span className="text-xs text-muted-foreground">
-                {busy ? 'writing…' : `${platformLabel(platform)} · editable`}
+                {busy ? 'writing…' : `${platformLabel(draftPlatform)} · editable`}
               </span>
             </div>
           </div>
 
-          {effectiveFormat === 'blog' && (editedTitle.length > 0 || !streamingEnabled()) && !preview && (
+          {draftFormat === 'blog' && (editedTitle.length > 0 || !streamingEnabled()) && !preview && (
             <input
               type="text"
               className="input font-medium"
@@ -259,14 +295,14 @@ export default function Compose(): ReactElement {
             />
           )}
 
-          {effectiveFormat === 'blog' && preview && !busy ? (
+          {draftFormat === 'blog' && preview && !busy ? (
             <div className="rounded-md border border-border p-3 text-sm">
               <Markdown>{composedText}</Markdown>
             </div>
           ) : (
             <textarea
               className="input whitespace-pre-wrap"
-              rows={effectiveFormat === 'blog' ? 14 : 5}
+              rows={draftFormat === 'blog' ? 14 : 5}
               value={editedPost}
               onChange={(e) => editDraft({ post: e.target.value })}
               disabled={busy}
@@ -280,7 +316,7 @@ export default function Compose(): ReactElement {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => void runCompose()}
-                disabled={busy}
+                disabled={busy || savingContent}
               >
                 {busy ? 'Regenerating…' : 'Regenerate'}
               </button>
@@ -292,17 +328,20 @@ export default function Compose(): ReactElement {
               >
                 {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved ✓' : 'Save to voice'}
               </button>
-              {savedContentId ? (
-                <Link to={`/content/${savedContentId}`} className="btn-link text-sm">Saved to content. Open it →</Link>
-              ) : (
+              {(!saved || unsavedEdits) && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => void saveAsContent()}
-                  disabled={busy || contentState === 'saving' || editedPost.trim().length === 0}
+                  disabled={busy || savingContent || editedPost.trim().length === 0}
                 >
-                  {contentState === 'saving' ? 'Saving…' : 'Save as content'}
+                  {savingContent ? 'Saving…' : saved ? 'Update content' : 'Save as content'}
                 </button>
+              )}
+              {saved && (
+                <Link to={`/content/${saved.id}`} className="btn-link text-sm">
+                  {unsavedEdits ? 'Open saved content →' : 'Saved to content. Open it →'}
+                </Link>
               )}
             </div>
             {limit !== undefined && (
@@ -312,7 +351,7 @@ export default function Compose(): ReactElement {
             )}
           </div>
           <p className="text-xs text-muted-foreground">
-            Saving teaches your {platformLabel(platform)} voice and counts toward the next refresh.
+            Saving teaches your {platformLabel(draftPlatform)} voice and counts toward the next refresh.
           </p>
         </div>
       )}
