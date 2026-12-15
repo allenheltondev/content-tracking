@@ -1,5 +1,7 @@
 import type { FormEvent, ReactElement } from 'react';
 import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
 import { useAuth } from '../auth/useAuth';
 import {
@@ -12,6 +14,7 @@ import {
 import { streamGenerate, streamingEnabled } from '../api/stream';
 import type { VoiceFormat } from '../api/types';
 import CopyButton from '../components/CopyButton';
+import { startDraft, titleFrom } from '../lib/startDraft';
 import Markdown from '../components/MarkdownLazy';
 
 // "blog" is inherently long-form, so it pins the format.
@@ -40,8 +43,11 @@ function PlatformSelect({
 export default function Compose(): ReactElement {
   const apiFetch = useApiFetch();
   const { getAccessToken } = useAuth();
+  const queryClient = useQueryClient();
 
-  const [topic, setTopic] = useState('');
+  // ?topic= lets another page hand a topic over (a Content Radar angle).
+  const [searchParams] = useSearchParams();
+  const [topic, setTopic] = useState(() => searchParams.get('topic') ?? '');
   const [platform, setPlatform] = useState<string>('x');
   const [format, setFormat] = useState<VoiceFormat>('social');
   const [guidance, setGuidance] = useState('');
@@ -55,6 +61,8 @@ export default function Compose(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [preview, setPreview] = useState(false);
+  const [contentState, setContentState] = useState<'idle' | 'saving'>('idle');
+  const [savedContentId, setSavedContentId] = useState<string | null>(null);
 
   const effectiveFormat = formatFor(platform, format);
   const trimmed = topic.trim();
@@ -67,6 +75,7 @@ export default function Compose(): ReactElement {
     setBusy(true);
     setError(null);
     setSaveState('idle');
+    setSavedContentId(null);
     const body = {
       mode: 'compose',
       topic: trimmed,
@@ -114,6 +123,29 @@ export default function Compose(): ReactElement {
     if (next.post !== undefined) setEditedPost(next.post);
     if (next.title !== undefined) setEditedTitle(next.title);
     setSaveState('idle');
+    setSavedContentId(null);
+  };
+
+  // Keeps the draft as a piece of content, so it shows up in the catalog and
+  // on the calendar and can be reviewed and published from there. A blog
+  // draft becomes a blog post; anything else is a social piece.
+  const saveAsContent = async (): Promise<void> => {
+    if (editedPost.trim().length === 0) return;
+    setContentState('saving');
+    setError(null);
+    try {
+      const created = await startDraft(apiFetch, {
+        type: effectiveFormat === 'blog' ? 'blog' : 'social',
+        title: editedTitle.trim() || titleFrom(trimmed || editedPost),
+        body: editedPost,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['content'] });
+      setSavedContentId(created.content_id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setContentState('idle');
+    }
   };
 
   // Saving teaches the voice — the saved post becomes a future few-shot example
@@ -260,6 +292,18 @@ export default function Compose(): ReactElement {
               >
                 {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved ✓' : 'Save to voice'}
               </button>
+              {savedContentId ? (
+                <Link to={`/content/${savedContentId}`} className="btn-link text-sm">Saved to content. Open it →</Link>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void saveAsContent()}
+                  disabled={busy || contentState === 'saving' || editedPost.trim().length === 0}
+                >
+                  {contentState === 'saving' ? 'Saving…' : 'Save as content'}
+                </button>
+              )}
             </div>
             {limit !== undefined && (
               <span className={`text-xs tabular-nums ${over ? 'text-error-600' : 'text-muted-foreground'}`}>

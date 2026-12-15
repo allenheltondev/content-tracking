@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import TabButton from '../components/TabButton';
+import Voice from './Voice';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,11 +41,12 @@ import type {
   CrosspostPlatformUpdate,
 } from '../api/types';
 
-type SettingsTab = 'integrations' | 'crosspost' | 'extension' | 'api';
+type SettingsTab = 'integrations' | 'voice' | 'crosspost' | 'extension' | 'api';
 
 const TAB_PARAM = 'tab';
 
 function parseTab(value: string | null): SettingsTab {
+  if (value === 'voice') return 'voice';
   if (value === 'crosspost') return 'crosspost';
   if (value === 'extension') return 'extension';
   if (value === 'api') return 'api';
@@ -80,6 +82,11 @@ export default function Settings(): ReactElement {
           onClick={() => selectTab('integrations')}
         />
         <TabButton
+          label="Voice"
+          active={activeTab === 'voice'}
+          onClick={() => selectTab('voice')}
+        />
+        <TabButton
           label="Cross-posting"
           active={activeTab === 'crosspost'}
           onClick={() => selectTab('crosspost')}
@@ -97,6 +104,7 @@ export default function Settings(): ReactElement {
       </nav>
 
       {activeTab === 'integrations' && <IntegrationsTab />}
+      {activeTab === 'voice' && <Voice embedded />}
       {activeTab === 'crosspost' && <CrosspostTab />}
       {activeTab === 'extension' && <ExtensionTab />}
       {activeTab === 'api' && <ApiKeysTab />}

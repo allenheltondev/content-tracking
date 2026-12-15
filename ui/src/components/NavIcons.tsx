@@ -77,13 +77,6 @@ export const navIcons: Record<string, ReactElement> = {
       <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
     </Icon>
   ),
-  '/voice': (
-    <Icon>
-      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-      <line x1="12" y1="19" x2="12" y2="23" />
-    </Icon>
-  ),
   '/content-radar': (
     <Icon>
       <circle cx="12" cy="12" r="9" />
