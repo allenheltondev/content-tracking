@@ -8,6 +8,8 @@ import { createVendor } from '../../api/vendors';
 import Modal from '../../components/Modal';
 import VendorForm from '../../components/VendorForm';
 import VendorSelect from '../../components/VendorSelect';
+import { titleCase } from '../../lib/format';
+import { useSponsorName } from '../../lib/useSponsorName';
 
 // Inline field editors for the Overview tab. Each one autosaves through
 // PATCH /campaigns/:id and reports through the shared SaveIndicator.
@@ -124,7 +126,7 @@ export function NameEditor({ apiFetch, campaign, onCampaignChange }: FieldEditor
       onStart={start}
       onCancel={cancel}
       onSave={() => void save()}
-      display={<h1 className="text-2xl font-semibold text-foreground">{campaign.name}</h1>}
+      display={<h1 className="text-xl font-semibold text-foreground truncate">{campaign.name}</h1>}
       form={
         <input
           type="text"
@@ -148,6 +150,7 @@ export function NameEditor({ apiFetch, campaign, onCampaignChange }: FieldEditor
 // freshly created vendor on save. Campaigns predating a vendor record may
 // still carry a free-text `sponsor` — we show it until a vendor is linked.
 export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEditorProps): ReactElement {
+  const sponsorName = useSponsorName();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -202,19 +205,19 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
               to={`/vendors/${campaign.vendor_id}`}
               className="text-primary-600 hover:underline"
             >
-              {campaign.sponsor ?? campaign.vendor_id}
+              {sponsorName(campaign) ?? campaign.vendor_id}
             </Link>
           ) : campaign.sponsor ? (
             <span className="text-muted-foreground">{campaign.sponsor}</span>
           ) : (
-            <span className="text-muted-foreground italic">No vendor</span>
+            <span className="text-muted-foreground italic">No sponsor</span>
           )}
           <EditIconButton
             onClick={() => {
               setError(null);
               setEditing(true);
             }}
-            label={hasVendor ? 'Change vendor' : campaign.sponsor ? 'Link vendor' : 'Add vendor'}
+            label={hasVendor ? 'Change sponsor' : campaign.sponsor ? 'Link sponsor' : 'Add sponsor'}
           />
         </span>
       ) : (
@@ -226,7 +229,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
             disabled={busy}
             refreshSignal={refreshSignal}
             autoFocus
-            ariaLabel="Select vendor"
+            ariaLabel="Select sponsor"
           />
           <div className="flex items-center gap-2">
             {busy && <span className="text-xs text-muted-foreground">Saving…</span>}
@@ -248,7 +251,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
 
       <Modal
         open={modalOpen}
-        title="Create vendor"
+        title="New sponsor"
         onClose={() => {
           if (!createBusy) {
             setModalOpen(false);
@@ -259,7 +262,7 @@ export function VendorEditor({ apiFetch, campaign, onCampaignChange }: FieldEdit
         <VendorForm
           busy={createBusy}
           serverError={createError}
-          submitLabel="Create vendor"
+          submitLabel="Create sponsor"
           onSubmit={(p) => void handleCreate(p)}
           onCancel={() => {
             setModalOpen(false);
@@ -340,7 +343,7 @@ export function StatusChipEditor({
           state.saving ? 'opacity-60' : ''
         }`}
       >
-        <span>{campaign.status}</span>
+        <span>{titleCase(campaign.status)}</span>
         <ChevronDownIcon />
         <select
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
@@ -349,10 +352,10 @@ export function StatusChipEditor({
           disabled={state.saving}
           aria-label="Change campaign status"
         >
-          <option value="draft">draft</option>
-          <option value="active">active</option>
-          <option value="monitoring">monitoring</option>
-          <option value="completed">completed</option>
+          <option value="draft">Draft</option>
+          <option value="active">Active</option>
+          <option value="monitoring">Monitoring</option>
+          <option value="completed">Completed</option>
         </select>
       </span>
       <SaveIndicator state={state} />

@@ -6,13 +6,23 @@ function fakeClient(overrides = {}) {
   const calls = [];
   const base = {
     findBySlug: async () => null,
+    matchDraft: async () => null,
+    claimDraft: async (id, f) => { calls.push(['claim', id, f]); return { content_id: id, campaign_id: f.campaign_id }; },
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
     startReview: async (id, platform) => { calls.push(['startReview', id, platform]); return { id: 'R1', status: 'pending' }; },
     getReview: async (_id, rid) => ({ id: rid, status: 'succeeded' }),
     getSuggestions: async () => ({ suggestions: [{ id: 's1', review_id: 'R1' }], review: { id: 'R1', status: 'succeeded', summary: 'ok' } }),
   };
-  return { client: { ...base, ...overrides }, calls };
+  const client = { ...base, ...overrides };
+  // Tests hand matchDraft a bare match (or null); the client's real shape is
+  // { match, existing }.
+  const rawMatch = client.matchDraft;
+  client.matchDraft = async (p) => {
+    const r = await rawMatch(p);
+    return r && ('existing' in r || 'match' in r) ? r : { match: r ?? null, existing: null };
+  };
+  return { client, calls };
 }
 
 test('reviewPost creates a new post when the slug is unknown, then polls to done', async () => {
@@ -163,4 +173,146 @@ test('renderSummary surfaces the lens notes alongside the verdict', () => {
 
   assert.match(md, /Suggestions raised per lens: readability 2/);
   assert.match(md, /The on-voice lens did not run/);
+});
+
+const MATCH = { content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'It covers Acme Topics.' };
+
+test('reviewPost claims a campaign draft when the slug is unknown, and gives it the post slug', async () => {
+  const asked = [];
+  const { client, calls } = fakeClient({ matchDraft: async (p) => { asked.push(p); return MATCH; } });
+  const post = { slug: 'building-with-acme', title: 'Building with Acme', body: 'b'.repeat(5000), description: 'd', tags: ['acme'] };
+  const res = await reviewPost(client, post, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(asked[0], { title: post.title, slug: post.slug, description: 'd', tags: ['acme'], excerpt: 'b'.repeat(4000) });
+  // The claim is the conditional write that carries the slug; the plain
+  // update after it never sets one.
+  assert.deepEqual(calls[0], ['claim', 'C7', { campaign_id: 'K1', slug: post.slug, title: post.title, content_markdown: post.body }]);
+  assert.deepEqual(calls[1], ['update', 'C7', { content_markdown: post.body, title: post.title }]);
+  assert.equal(res.contentId, 'C7');
+  assert.deepEqual(res.campaign, { claimed: true, name: 'Acme launch', reason: 'It covers Acme Topics.' });
+});
+
+const conflict = () => Object.assign(new Error('taken'), { status: 409 });
+
+// Two PR workflows match the same empty placeholder. The server lets one
+// claim through. The loser must look again and must not write onto C7.
+test('a post that loses the claim looks again and creates its own record without touching the draft', async () => {
+  const matches = [MATCH, null];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async (id) => { calls.push(['claim', id]); throw conflict(); },
+  });
+  const res = await reviewPost(client, { slug: 'second-post', title: 'Second', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(calls.map((c) => c[0]).slice(0, 2), ['claim', 'create']);
+  assert.equal(calls.some((c) => c[0] === 'update'), false);
+  assert.equal(res.contentId, 'C1');
+  assert.equal(res.campaign, null);
+});
+
+// The slug index lags behind a claim made by a parallel run of the same post.
+// The slug lookup misses, but Booked's candidate check reads the table and
+// reports the claimed record. The post must update it, not create a second.
+test('a lagged slug lookup followed by an up-to-date candidate lookup updates the claimed record', async () => {
+  const { client, calls } = fakeClient({
+    findBySlug: async () => null,
+    matchDraft: async () => ({ match: null, existing: { content_id: 'C7', campaign_id: 'K1' } }),
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+
+  assert.deepEqual(calls[0], ['update', 'C7', { content_markdown: 'b', title: 'X' }]);
+  assert.equal(calls.some((c) => c[0] === 'create' || c[0] === 'claim'), false);
+  assert.equal(res.contentId, 'C7');
+  assert.deepEqual(res.campaign, { claimed: false });
+});
+
+// Both lookups lag: the slug misses and the draft still looks open. The
+// server answers the second claim with the record the first claim made.
+test('a second claim by the same post gets the record it already holds', async () => {
+  const { client, calls } = fakeClient({
+    findBySlug: async () => null,
+    matchDraft: async () => MATCH,
+    claimDraft: async (id) => ({ content_id: id, campaign_id: 'K1', slug: 'x' }),
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(res.contentId, 'C7');
+  assert.equal(calls.some((c) => c[0] === 'create'), false);
+});
+
+const slugTaken = () => Object.assign(new Error('Slug "x" is already used by another piece of content'), { status: 409 });
+
+// Two runs of the same new post. Both miss by slug, both try to create, and
+// Booked lets one through. The other must update that record.
+test('a create refused because a parallel run took the slug updates that record', async () => {
+  const found = [null, { content_id: 'C5' }];
+  const { client, calls } = fakeClient({
+    findBySlug: async () => found.shift(),
+    createContent: async () => { throw slugTaken(); },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.deepEqual(calls[0], ['update', 'C5', { content_markdown: 'b', title: 'X' }]);
+  assert.equal(res.contentId, 'C5');
+});
+
+test('a create refused for a slug that then cannot be found fails the post', async () => {
+  const { client } = fakeClient({ createContent: async () => { throw slugTaken(); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /already used/);
+});
+
+test('a post that loses the claim can take another draft that is still open', async () => {
+  const OTHER = { content_id: 'C8', campaign_id: 'K2', campaign_name: 'Acme follow-up', reason: 'r' };
+  const matches = [MATCH, OTHER];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async (id, f) => {
+      if (id === 'C7') throw conflict();
+      calls.push(['claim', id, f]);
+      return { content_id: id, campaign_id: f.campaign_id };
+    },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(res.contentId, 'C8');
+  assert.equal(res.campaign.name, 'Acme follow-up');
+});
+
+test('reviewPost gives up after repeated lost claims and writes nothing', async () => {
+  const { client, calls } = fakeClient({ matchDraft: async () => MATCH, claimDraft: async () => { throw conflict(); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /could not settle on a Booked record/);
+  assert.equal(calls.length, 0);
+});
+
+test('a claim that fails for another reason is not retried', async () => {
+  let claims = 0;
+  const { client, calls } = fakeClient({
+    matchDraft: async () => MATCH,
+    claimDraft: async () => { claims += 1; throw Object.assign(new Error('boom'), { status: 500 }); },
+  });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /boom/);
+  assert.equal(claims, 1);
+  assert.equal(calls.length, 0);
+});
+
+test('reviewPost does not ask for a match once the slug resolves, and leaves the slug alone', async () => {
+  let asked = 0;
+  const { client, calls } = fakeClient({
+    findBySlug: async () => ({ content_id: 'C7', campaign_id: 'K1' }),
+    matchDraft: async () => { asked += 1; return MATCH; },
+  });
+  const res = await reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {}, attempts: 5 });
+  assert.equal(asked, 0);
+  assert.deepEqual(calls[0][2], { content_markdown: 'b', title: 'X' });
+  assert.deepEqual(res.campaign, { claimed: false });
+});
+
+test('reviewPost fails rather than create a duplicate when matching errors', async () => {
+  const { client, calls } = fakeClient({ matchDraft: async () => { throw new Error('Bedrock call failed'); } });
+  await assert.rejects(reviewPost(client, { slug: 'x', title: 'X', body: 'b' }, { sleep: async () => {} }), /Bedrock call failed/);
+  assert.equal(calls.length, 0);
+});
+
+test('renderSummary says which campaign a post was filed under', () => {
+  const md = renderSummary([{ path: 'p/a.md', review: {}, summary: [], campaign: { claimed: true, name: 'Acme launch', reason: 'It covers Acme Topics.' } }]);
+  assert.match(md, /Filed under the campaign \*\*Acme launch\*\*, replacing its empty draft\. It covers Acme Topics\. If that is wrong, unlink it in Booked\./);
+  const later = renderSummary([{ path: 'p/a.md', review: {}, summary: [], campaign: { claimed: false } }]);
+  assert.match(later, /linked to a campaign in Booked/);
 });

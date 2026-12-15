@@ -1,5 +1,6 @@
 import {
   attachCampaign,
+  claimCampaignDraft,
   createContent,
   deleteContent,
   detachCampaign,
@@ -39,10 +40,17 @@ import {
   formatContent,
   formatContentAnswer,
   formatContentSummary,
+  campaignDraftSlug,
+  formatDraftMatch,
+  isReservedSlug,
+  reservedSlugError,
   validateContentCreate,
   validateContentQuestion,
   validateContentUpdate,
+  validateDraftClaim,
+  validateDraftMatch,
 } from "../validation/content.mjs";
+import { findCampaignDraftFor } from "../services/draft-match.mjs";
 
 // Content catalog CRUD. Every route resolves the tenant from the authorizer
 // sub (requireTenantId) and passes it as the first argument to the domain,
@@ -63,6 +71,32 @@ export function registerContentRoutes(app) {
     const fields = validateContentCreate(parseBody(event));
     const item = await createContent(tenantId, fields);
     return jsonResponse(201, await contentView(tenantId, item));
+  }));
+
+  // POST /content/match-draft — which campaign draft, if any, a post from the
+  // blog repo should fill. Every new campaign starts an empty draft; this lets
+  // a CI hook find it. Reads only, so a retry just re-runs. The caller then
+  // takes the draft with POST /content/{id}/claim-draft.
+  // Publisher-scoped (dashboard OR API key). `match` is null when nothing
+  // clearly fits, and the caller creates a new piece as before.
+  app.post("/content/match-draft", async ({ event }) => {
+    const tenantId = requirePublisherTenantId(event);
+    const post = validateDraftMatch(parseBody(event));
+    return jsonResponse(200, formatDraftMatch(await findCampaignDraftFor(tenantId, post)));
+  });
+
+  // POST /content/:contentId/claim-draft — the write half of match-draft: the
+  // post takes over the campaign's empty draft, with its slug, title and body.
+  // Atomic and conditional, so two posts that matched the same draft can't
+  // both land on it. The loser gets a 409 and looks the post up again.
+  app.post("/content/:contentId/claim-draft", withIdempotency(async ({ event, params }) => {
+    const tenantId = requirePublisherTenantId(event);
+    const claim = validateDraftClaim(parseBody(event));
+    const claimed = await claimCampaignDraft(tenantId, params.contentId, {
+      ...claim,
+      placeholderSlug: campaignDraftSlug(claim.campaignId),
+    });
+    return jsonResponse(200, await contentView(tenantId, claimed));
   }));
 
   // POST /content/ask — RAG Q&A over the tenant's content catalog. Embeds the
@@ -145,6 +179,18 @@ export function registerContentRoutes(app) {
     const fields = validateContentUpdate(parseBody(event));
     if (Object.keys(fields).length === 0) {
       throw new BadRequestError("request body must contain at least one updatable field");
+    }
+
+    // The campaign-draft slug namespace is reserved for placeholders. The
+    // edit form echoes a placeholder's own slug back, which is fine and is
+    // dropped as a no-op. No record may move into the namespace.
+    if (isReservedSlug(fields.slug)) {
+      const current = await getContent(tenantId, contentId);
+      if (current.slug !== fields.slug) throw reservedSlugError();
+      delete fields.slug;
+      if (Object.keys(fields).length === 0) {
+        return jsonResponse(200, await contentView(tenantId, current));
+      }
     }
 
     // campaign_id owns a bidirectional 1:1 link (with a back-pointer on the

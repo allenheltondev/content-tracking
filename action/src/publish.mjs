@@ -1,3 +1,5 @@
+import { createOrUpdateBySlug, resolveContent } from './resolve.mjs';
+
 // The merge half of the action: once a post lands on the default branch it is
 // no longer a draft under review, so its Booked record is brought fully in line
 // with the merged file — final body, final metadata, status `published`.
@@ -16,14 +18,16 @@
 // deliberately NOT in that set: `canonical_url` is only ever set, never
 // cleared, since it can legitimately be filled in from the app when the site
 // doesn't declare one; and `campaign_id` is app-owned linkage this action must
-// never touch.
+// never touch. `source` goes with it: a new record is the creator's own, but
+// an existing one may be a campaign's piece, and an update must not turn a
+// sponsored post into an owned one.
 export function contentPayload(post, { canonicalUrl, forUpdate = false } = {}) {
   const clear = forUpdate ? null : undefined;
   const payload = {
     title: post.title,
     slug: post.slug,
     type: 'blog',
-    source: 'owned',
+    source: forUpdate ? undefined : 'owned',
     status: 'published',
     content_markdown: post.body,
     description: post.description ?? clear,
@@ -83,20 +87,25 @@ export function canonicalFor(post, { siteUrl, postsDir, paths = true } = {}) {
 }
 
 // Brings a merged post's Booked record to its published state, creating it if
-// the post never went through a review PR. Returns what happened so the caller
-// can report it.
+// the post never went through a review PR. A post that skipped review can
+// still be a campaign's deliverable, so the record is resolved the same way:
+// by slug, then against the campaign drafts. Returns what happened so the
+// caller can report it.
 export async function publishPost(client, post, { siteUrl, postsDir, paths } = {}) {
   const canonicalUrl = canonicalFor(post, { siteUrl, postsDir, paths });
-  const existing = await client.findBySlug(post.slug);
+  const { record, match } = await resolveContent(client, post);
 
-  if (existing) {
+  if (record) {
     const content = await client.updateContent(
-      existing.content_id,
+      record.content_id,
       contentPayload(post, { canonicalUrl, forUpdate: true }),
     );
-    return { contentId: existing.content_id, created: false, canonicalUrl, content };
+    return { contentId: record.content_id, created: false, canonicalUrl, content, campaignName: match?.campaign_name };
   }
 
-  const content = await client.createContent(contentPayload(post, { canonicalUrl }));
-  return { contentId: content.content_id, created: true, canonicalUrl, content };
+  const { content, created } = await createOrUpdateBySlug(client, post, {
+    create: contentPayload(post, { canonicalUrl }),
+    update: contentPayload(post, { canonicalUrl, forUpdate: true }),
+  });
+  return { contentId: content.content_id, created, canonicalUrl, content };
 }

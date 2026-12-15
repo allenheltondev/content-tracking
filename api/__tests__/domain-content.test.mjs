@@ -11,7 +11,6 @@ const {
   createContent,
   getContent,
   findContent,
-  findContentBySlug,
   listContentByTenant,
   updateContent,
   deleteContent,
@@ -141,7 +140,20 @@ describe("domain/content", () => {
       expect(item.links).toEqual({ url: "https://readysetcloud.io/blog/hello" });
       expect(item.ids).toEqual({});
 
+      // Slug lookup (row, then index), then the root and its slug row together.
+      const tx = input(mockSend, mockSend.mock.calls.length - 1).TransactItems;
+      expect(tx).toHaveLength(2);
+      expect(tx[0].Put.ConditionExpression).toBe("attribute_not_exists(sk)");
+      expect(tx[1].Put.Item).toMatchObject({ sk: "SLUG#hello", entity: "ContentSlug", contentId: item.contentId });
+      expect(tx[1].Put.ConditionExpression).toBe("attribute_not_exists(sk) OR #contentId = :contentId");
+    });
+
+    test("a piece with no slug and no campaign is a plain Put", async () => {
+      mockSend.mockResolvedValue({});
+      await createContent(TENANT, { title: "x", type: "social" });
+      expect(mockSend).toHaveBeenCalledTimes(1);
       expect(input(mockSend).ConditionExpression).toBe("attribute_not_exists(sk)");
+      expect(input(mockSend).TransactItems).toBeUndefined();
     });
 
     test("structural fields win over client-supplied overrides", async () => {
@@ -160,9 +172,10 @@ describe("domain/content", () => {
     });
 
     test("attaches a campaign transactionally when campaignId is supplied", async () => {
-      // findCampaign (available), then the TransactWrite.
+      // findCampaign (available), the slug lookup (no row, nothing in the
+      // index), then the TransactWrite.
       mockSend.mockResolvedValueOnce({ Item: { campaignId: "CMP1", name: "x" } });
-      mockSend.mockResolvedValueOnce({});
+      mockSend.mockResolvedValue({});
 
       const item = await createContent(TENANT, {
         title: "Sponsored", type: "blog", slug: "sponsored",
@@ -170,11 +183,13 @@ describe("domain/content", () => {
       });
 
       expect(item.campaignId).toBe("CMP1");
-      const tx = input(mockSend, 1).TransactItems;
-      expect(tx).toHaveLength(2);
-      // The content root Put and the campaign back-pointer Update.
+      const tx = input(mockSend, mockSend.mock.calls.length - 1).TransactItems;
+      expect(tx).toHaveLength(3);
+      // The content root Put, its slug row, and the campaign back-pointer Update.
       expect(tx[0].Put.Item.sk).toBe(`CONTENT#${item.contentId}`);
       expect(tx[0].Put.Item.campaignId).toBe("CMP1");
+      expect(tx[1].Put.Item.sk).toBe("SLUG#sponsored");
+      tx.splice(1, 1);
       expect(tx[1].Update.Key).toEqual({ pk: "CAMPAIGN#CMP1", sk: "METADATA" });
       expect(tx[1].Update.ExpressionAttributeValues[":contentId"]).toBe(item.contentId);
       expect(tx[1].Update.ConditionExpression).toMatch(/attribute_not_exists\(#contentId\)/);
@@ -319,24 +334,6 @@ describe("domain/content", () => {
     });
   });
 
-  describe("findContentBySlug", () => {
-    test("returns the first content matching the slug", async () => {
-      mockSend.mockResolvedValue({ Items: [{ contentId: "C1", slug: "my-post" }] });
-      const item = await findContentBySlug(TENANT, "my-post");
-      expect(item).toEqual({ contentId: "C1", slug: "my-post" });
-      expect(input(mockSend).ExpressionAttributeValues[":slug"]).toBe("my-post");
-    });
-
-    test("returns null and walks all pages when nothing matches", async () => {
-      mockSend
-        .mockResolvedValueOnce({ Items: [], LastEvaluatedKey: { pk: "p" } })
-        .mockResolvedValueOnce({ Items: [] });
-      const item = await findContentBySlug(TENANT, "missing");
-      expect(item).toBeNull();
-      expect(mockSend).toHaveBeenCalledTimes(2);
-    });
-  });
-
   describe("updateContent", () => {
     test("sets provided fields, skips protected ones, bumps updatedAt", async () => {
       mockSend.mockResolvedValue({ Attributes: { contentId: "C1", title: "New" } });
@@ -369,6 +366,9 @@ describe("domain/content", () => {
       await expect(updateContent(TENANT, "C1", { title: "x" })).rejects.toThrow(/Content C1 not found/);
     });
   });
+
+  // claimCampaignDraft and slug ownership are covered against an in-memory
+  // table in domain-content-slug.test.mjs.
 
   describe("deleteContent", () => {
     test("cascades the root and all child rows", async () => {

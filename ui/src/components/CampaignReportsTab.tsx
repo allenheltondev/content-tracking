@@ -67,7 +67,7 @@ export default function CampaignReportsTab({
     <section className="space-y-4">
       <div className="flex items-start justify-between gap-2">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-foreground">Reports</h2>
+          <h2 className="text-lg font-semibold text-foreground">Sponsor report</h2>
           <p className="text-sm text-muted-foreground">
             Each report is a snapshot frozen when you generate it. Share the sponsor link once
             and it always opens the newest report. Links to a specific snapshot stay live for 90

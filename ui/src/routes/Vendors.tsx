@@ -33,9 +33,9 @@ export default function Vendors(): ReactElement {
   return (
     <section className="space-y-4">
       <header className="flex items-start justify-between gap-4">
-        <h1 className="text-2xl font-semibold text-foreground">Vendors</h1>
+        <h1 className="text-2xl font-semibold text-foreground">Sponsors</h1>
         <Link to="/vendors/new" className="btn btn-primary">
-          Add vendor
+          New sponsor
         </Link>
       </header>
 
@@ -53,14 +53,14 @@ export default function Vendors(): ReactElement {
       {filtered === null && !error && <p className="text-muted-foreground">Loading...</p>}
       {filtered && filtered.length === 0 && vendors && vendors.length === 0 && (
         <div className="card card-body text-center py-12 space-y-4">
-          <p className="text-muted-foreground">No vendors yet.</p>
+          <p className="text-muted-foreground">No sponsors yet.</p>
           <Link to="/vendors/new" className="btn btn-primary inline-block">
-            Add your first vendor
+            Add your first sponsor
           </Link>
         </div>
       )}
       {filtered && filtered.length === 0 && vendors && vendors.length > 0 && (
-        <p className="text-muted-foreground text-sm">No vendors match "{search}".</p>
+        <p className="text-muted-foreground text-sm">No sponsors match "{search}".</p>
       )}
       {filtered && filtered.length > 0 && (
         <div className="overflow-x-auto">

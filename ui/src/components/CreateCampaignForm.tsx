@@ -58,13 +58,13 @@ export default function CreateCampaignForm({
       </label>
 
       <label className="block">
-        <span className="field-label">Vendor</span>
+        <span className="field-label">Sponsor</span>
         <VendorSelect
           value={vendorId}
           onChange={setVendorId}
           onCreateNew={() => window.open('/vendors/new', '_blank', 'noopener')}
           disabled={busy || Boolean(lockedVendorId)}
-          ariaLabel="Vendor"
+          ariaLabel="Sponsor"
         />
         {!lockedVendorId && (
           <span className="text-xs text-muted-foreground mt-1 block">

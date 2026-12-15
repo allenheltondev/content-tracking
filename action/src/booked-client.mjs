@@ -57,6 +57,23 @@ export function createClient({ apiUrl, apiKey, fetchImpl = fetch }) {
         throw err;
       }
     },
+    // { match, existing }. `match` is the campaign draft this post should
+    // fill, or null when none clearly fits. `existing` is a record that
+    // already has the post's slug and the slug lookup missed. A 404 is a deployment from before campaigns started drafts, where
+    // there is nothing to match.
+    async matchDraft(post) {
+      try {
+        const res = await call('POST', '/content/match-draft', post);
+        return { match: res?.match ?? null, existing: res?.existing ?? null };
+      } catch (err) {
+        if (err.status === 404) return { match: null, existing: null };
+        throw err;
+      }
+    },
+    // Takes the matched campaign draft for this post. The server refuses with
+    // a 409 when the draft is no longer an untouched placeholder (another post
+    // claimed it, or it was edited or unlinked); the caller looks again.
+    claimDraft(id, fields) { return call('POST', `/content/${id}/claim-draft`, fields); },
     createContent(fields) { return call('POST', '/content', fields); },
     updateContent(id, fields) { return call('PATCH', `/content/${id}`, fields); },
     startReview(id, platform) { return call('POST', `/content/${id}/reviews`, platform ? { platform } : undefined); },

@@ -10,6 +10,7 @@ jest.unstable_mockModule("../domain/campaign.mjs", () => ({
 }));
 jest.unstable_mockModule("../domain/vendor.mjs", () => ({ assertVendorOwned: jest.fn() }));
 jest.unstable_mockModule("../services/activity.mjs", () => ({ trackActivity: jest.fn() }));
+jest.unstable_mockModule("../services/campaign-content.mjs", () => ({ startCampaignContent: jest.fn() }));
 
 const campaignDomain = await import("../domain/campaign.mjs");
 const { assertVendorOwned } = await import("../domain/vendor.mjs");
@@ -17,11 +18,14 @@ const { createTenantCampaign, markCampaignPaid, setCampaignStatus } = await impo
   "../services/campaign-actions.mjs"
 );
 
+const { startCampaignContent } = await import("../services/campaign-content.mjs");
+
 const TENANT = "tenant-1";
 
 beforeEach(() => {
   jest.clearAllMocks();
   campaignDomain.updateCampaignPayout.mockImplementation(async (id, fields) => ({ campaignId: id, fields }));
+  startCampaignContent.mockImplementation(async (_tenantId, campaign) => campaign);
 });
 
 describe("createTenantCampaign", () => {
@@ -30,6 +34,14 @@ describe("createTenantCampaign", () => {
     await createTenantCampaign(TENANT, { name: "Solo", status: "active" });
     expect(assertVendorOwned).not.toHaveBeenCalled();
     expect(campaignDomain.createCampaign).toHaveBeenCalledWith({ name: "Solo", status: "active", tenantId: TENANT });
+  });
+
+  test("starts a draft piece for the new campaign and returns it linked", async () => {
+    campaignDomain.createCampaign.mockResolvedValue({ campaignId: "C1" });
+    startCampaignContent.mockResolvedValue({ campaignId: "C1", contentId: "K1" });
+    const item = await createTenantCampaign(TENANT, { name: "Solo" });
+    expect(startCampaignContent).toHaveBeenCalledWith(TENANT, { campaignId: "C1" });
+    expect(item.contentId).toBe("K1");
   });
 });
 

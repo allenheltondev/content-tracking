@@ -20,7 +20,8 @@ For each changed `*.md` / `*.markdown` under your posts directory (drafts
 skipped):
 
 1. Parse the Hugo front matter (title / slug / date) and split off the body.
-2. Upsert into Booked by slug (`GET /content/by-slug/{slug}` → `PATCH`, else `POST`).
+2. Find the post's Booked record and update it, or create one. See
+   [Finding the record](#finding-the-record).
 3. Start a review and poll it to completion.
 4. Read the suggestions and map their body offsets to file lines.
 5. Post a PR review with a ```suggestion block per suggestion whose span is on a
@@ -150,6 +151,43 @@ Mint a Booked API key from the dashboard (`/api-keys`) and store it as the
 create/update content, start a review, read suggestions, and read the publishing
 settings (the canonical base URL) — it can't resolve suggestions (accept/reject
 stays a human action in the app) and can't read the rest of your profile.
+
+### Finding the record
+
+The action looks for a post's record in two steps before creating one:
+
+1. **By slug** (`GET /content/by-slug/{slug}`). This finds the record an
+   earlier run created or claimed. Booked keeps one record per slug and
+   answers this from the table, so a record made a moment ago is found.
+2. **Against campaign drafts** (`POST /content/match-draft`). Booked starts an
+   empty blog draft with every new blog campaign, under a reserved slug
+   (`campaign-draft-{campaign id}`), so it never shares a post's slug. Booked compares the post's title, description, tags
+   and opening text with each open campaign's name, sponsor and brief, and
+   answers only when one clearly fits. With no open campaign draft there is
+   no model call.
+
+The action then claims the matched draft (`POST /content/{id}/claim-draft`).
+The claim is one conditional write on the server: it succeeds only while the
+draft is still the untouched placeholder for that campaign. If another post
+claimed it first, or someone edited or unlinked it, the server answers 409 and
+nothing is written. The action then starts again from step 1. It never writes
+over a draft it failed to claim.
+
+If two runs of the same new post both try to create it, Booked refuses the
+second create with a 409. That run then finds the record by slug and updates
+it.
+
+A claimed draft takes the post's slug, title and body and stays linked to its
+campaign, so later runs find it by slug. The PR summary comment names the
+campaign and gives the reason. If the match is wrong, unlink the campaign in
+Booked.
+
+If the match call fails, that post fails and nothing is created, since carrying
+on would create the duplicate this step prevents. Re-run the job. A Booked
+deployment without the endpoint answers 404 and the action creates a new record
+as before.
+
+Updates never send `source`, so a sponsored record stays sponsored.
 
 ## Notes / limits
 

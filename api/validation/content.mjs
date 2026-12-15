@@ -1,6 +1,6 @@
 import { BadRequestError } from "../services/errors.mjs";
 import { absolutizeCanonical, isRelativeCanonical } from "../services/canonical-url.mjs";
-import { CAMPAIGN_ID_RE, ISO_DATE_RE } from "./common.mjs";
+import { CAMPAIGN_ID_RE, ISO_DATE_RE, requireCampaignId } from "./common.mjs";
 
 // Validation + formatting for the Content entity. Request/response bodies are
 // snake_case; internal storage is camelCase (matching validation/blog.mjs).
@@ -47,6 +47,30 @@ function validateSlug(value) {
     );
   }
   return value;
+}
+
+// The slug of the empty draft a campaign starts with. It is built from the
+// campaign id, so it can't collide with a real post's slug or with another
+// campaign of the same name, and it marks the row as a placeholder nobody
+// has claimed yet. Requests may not use a slug in this namespace.
+const CAMPAIGN_DRAFT_SLUG_PREFIX = "campaign-draft-";
+
+export function campaignDraftSlug(campaignId) {
+  return `${CAMPAIGN_DRAFT_SLUG_PREFIX}${String(campaignId).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+}
+
+export function isReservedSlug(slug) {
+  return typeof slug === "string" && slug.startsWith(CAMPAIGN_DRAFT_SLUG_PREFIX);
+}
+
+export function reservedSlugError() {
+  return new BadRequestError(`slug must not start with ${CAMPAIGN_DRAFT_SLUG_PREFIX}; that prefix is reserved`);
+}
+
+function validateRequestSlug(value) {
+  const slug = validateSlug(value);
+  if (isReservedSlug(slug)) throw reservedSlugError();
+  return slug;
 }
 
 function validateContentMarkdown(value) {
@@ -163,7 +187,7 @@ export function validateContentCreate(body) {
   const out = {
     title: validateTitle(body.title),
     type: validateType(body.type),
-    slug: validateSlug(body.slug),
+    slug: validateRequestSlug(body.slug),
     contentMarkdown: validateContentMarkdown(body.content_markdown),
     // source + status carry sensible defaults so a minimal create is valid.
     source: body.source === undefined ? "owned" : validateSource(body.source),
@@ -228,6 +252,66 @@ const QA_TOP_K_DEFAULT = 8;
 // Validates POST /content/ask. Returns { question, topK, contentId?, type? }.
 // top_k bounds how many chunks feed the model; content_id (optional) scopes the
 // search to one piece, and type (optional) to one content type.
+// How much of a post's opening text the matcher reads. Longer input is cut,
+// not rejected: the caller sends what it has.
+const MATCH_EXCERPT_MAX = 4000;
+
+// Body of POST /content/match-draft: what a post from the blog repo looks
+// like, for matching it to a campaign's waiting draft.
+export function validateDraftMatch(body) {
+  requireObject(body);
+  const out = { title: validateTitle(body.title) };
+  if (body.slug !== undefined && body.slug !== null) out.slug = validateSlug(body.slug);
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== "string" || body.description.length > DESCRIPTION_MAX) {
+      throw new BadRequestError(`description must be a string up to ${DESCRIPTION_MAX} chars`);
+    }
+    out.description = body.description;
+  }
+  if (body.tags !== undefined && body.tags !== null) out.tags = validateTagArray(body.tags, "tags");
+  if (body.excerpt !== undefined && body.excerpt !== null) {
+    if (typeof body.excerpt !== "string") throw new BadRequestError("excerpt must be a string");
+    out.excerpt = body.excerpt.slice(0, MATCH_EXCERPT_MAX);
+  }
+  return out;
+}
+
+// POST /content/{id}/claim-draft: the post that takes over a campaign's
+// empty draft. campaign_id says which campaign the caller believes it is
+// claiming for, so a draft that was unlinked or relinked in between is refused.
+export function validateDraftClaim(body) {
+  requireObject(body);
+  if (body.slug === undefined) throw new BadRequestError("slug is required");
+  return {
+    campaignId: requireCampaignId(body.campaign_id),
+    slug: validateRequestSlug(body.slug),
+    title: validateTitle(body.title),
+    contentMarkdown: validateContentMarkdown(body.content_markdown),
+  };
+}
+
+// `found` is findCampaignDraftFor's result: { existing }, { content, campaign,
+// reason } or null. `existing` is the record that already has the post's slug.
+export function formatDraftMatch(found) {
+  if (!found) return { match: null, existing: null };
+  if (found.existing) {
+    return {
+      match: null,
+      existing: { content_id: found.existing.contentId, campaign_id: found.existing.campaignId ?? null },
+    };
+  }
+  return {
+    existing: null,
+    match: {
+      content_id: found.content.contentId,
+      title: found.content.title,
+      campaign_id: found.campaign.campaignId,
+      campaign_name: found.campaign.name,
+      reason: found.reason,
+    },
+  };
+}
+
 export function validateContentQuestion(body) {
   requireObject(body);
 

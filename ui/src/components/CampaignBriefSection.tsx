@@ -104,7 +104,7 @@ export default function CampaignBriefSection({
       {showPicker && (
         <div className="space-y-3">
           <p className="text-muted-foreground max-w-2xl">
-            Upload a vendor brief or paste the conversation. The model produces a structured
+            Upload a sponsor brief or paste the conversation. The model produces a structured
             summary and suggested fields you can apply to this campaign.
           </p>
           {submitError && <p className="form-error">{submitError}</p>}
@@ -321,7 +321,7 @@ function BriefSummary({
             value={form.sponsor}
             onChange={(e) => update('sponsor', e.target.value)}
             disabled={busy}
-            placeholder="Vendor / brand name"
+            placeholder="Sponsor name"
           />
         </label>
 

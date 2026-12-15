@@ -14,6 +14,9 @@ jest.unstable_mockModule("../services/s3.mjs", () => ({
 }));
 jest.unstable_mockModule("../domain/campaign.mjs", () => ({ createCampaign: jest.fn(), findCampaign: jest.fn() }));
 jest.unstable_mockModule("../domain/vendor.mjs", () => ({ listVendors: jest.fn() }));
+jest.unstable_mockModule("../services/campaign-content.mjs", () => ({
+  startCampaignContent: jest.fn(async (_tenantId, campaign) => ({ ...campaign, contentId: "K1" })),
+}));
 jest.unstable_mockModule("../domain/brief.mjs", () => ({
   getBriefForCampaign: jest.fn(),
   saveBriefForCampaign: jest.fn(),

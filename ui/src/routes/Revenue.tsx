@@ -180,9 +180,9 @@ export default function Revenue(): ReactElement {
       )}
 
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold text-foreground">By vendor</h2>
+        <h2 className="text-lg font-semibold text-foreground">By sponsor</h2>
         {vendorError && (
-          <p className="form-error">Could not load vendor breakdown: {vendorError}</p>
+          <p className="form-error">Could not load the sponsor breakdown: {vendorError}</p>
         )}
         {!byVendor && !vendorError && <p className="text-muted-foreground">Loading...</p>}
         {vendorRows && vendorRows.length === 0 && (
@@ -193,7 +193,7 @@ export default function Revenue(): ReactElement {
           <table className="data-table">
             <thead>
               <tr>
-                <th>Vendor</th>
+                <th>Sponsor</th>
                 <th>Campaigns</th>
                 <th>Booked</th>
                 <th>Received</th>

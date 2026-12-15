@@ -79,7 +79,8 @@ async function reviewChangedPosts({ octokit, client, owner, repo, postsDir, plat
       }
 
       core.info(`Reviewing ${file.filename} (slug: ${post.slug})`);
-      const { review, suggestions } = await reviewPost(client, post, { platform });
+      const { review, suggestions, campaign } = await reviewPost(client, post, { platform });
+      if (campaign?.claimed) core.info(`  Filed under campaign "${campaign.name}": ${campaign.reason ?? ''}`);
 
       const commentable = commentableLines(file.patch);
       const { inline, summary, inlineSummary } = buildComments({
@@ -87,7 +88,7 @@ async function reviewChangedPosts({ octokit, client, owner, repo, postsDir, plat
       });
 
       inlineComments.push(...inline);
-      perFile.push({ path: file.filename, review, summary, inlineSummary });
+      perFile.push({ path: file.filename, review, summary, inlineSummary, campaign });
       core.info(`  ${suggestions.length} suggestion(s): ${inline.length} inline, ${summary.length} in summary`);
     } catch (err) {
       core.warning(`Failed to review ${file.filename}: ${err.message}`);
@@ -119,6 +120,7 @@ async function reviewChangedPosts({ octokit, client, owner, repo, postsDir, plat
   const summaryPerFile = perFile.map((f) => ({
     path: f.path,
     review: f.review,
+    campaign: f.campaign,
     summary: inlinePosted ? f.summary : [...f.summary, ...f.inlineSummary],
   }));
   await upsertSummary(octokit, owner, repo, pr.number, renderSummary(summaryPerFile, failures));
@@ -175,11 +177,12 @@ async function publishMergedPosts({ octokit, client, owner, repo, postsDir, site
         continue;
       }
 
-      const { contentId, created, canonicalUrl } = await publishPost(client, post, { siteUrl, postsDir, paths });
+      const { contentId, created, canonicalUrl, campaignName } = await publishPost(client, post, { siteUrl, postsDir, paths });
       core.info(
         `Published ${file.filename} → ${contentId} (${created ? 'created' : 'updated'}` +
         `${post.publishDate ? `, ${post.publishDate}` : ', no publish date'}` +
-        `${canonicalUrl ? `, ${canonicalUrl}` : ''})`,
+        `${canonicalUrl ? `, ${canonicalUrl}` : ''}` +
+        `${campaignName ? `, filed under campaign "${campaignName}"` : ''})`,
       );
       published.push({ path: file.filename, content_id: contentId, created });
     } catch (err) {

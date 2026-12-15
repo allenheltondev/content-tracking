@@ -22,6 +22,13 @@ function Icon({ children }: { children: ReactNode }): ReactElement {
 
 // Keyed by route path so App can look each up when building navItems.
 export const navIcons: Record<string, ReactElement> = {
+  '/': (
+    <Icon>
+      <path d="M3 10.5 12 3l9 7.5" />
+      <path d="M5 9.5V21h14V9.5" />
+      <path d="M10 21v-6h4v6" />
+    </Icon>
+  ),
   '/campaigns': (
     <Icon>
       <path d="M3 11l18-5v12L3 14v-3z" />

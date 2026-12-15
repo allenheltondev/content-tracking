@@ -28,12 +28,12 @@ export default function VendorNew(): ReactElement {
   return (
     <section className="space-y-4">
       <header>
-        <h1 className="text-2xl font-semibold text-foreground">New vendor</h1>
+        <h1 className="text-2xl font-semibold text-foreground">New sponsor</h1>
       </header>
       <VendorForm
         busy={busy}
         serverError={serverError}
-        submitLabel="Create vendor"
+        submitLabel="Create sponsor"
         onSubmit={(p) => void handleSubmit(p)}
         onCancel={() => navigate('/vendors')}
       />

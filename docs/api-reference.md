@@ -128,6 +128,15 @@ key leaks, delete it here and mint a new one.
 
 Create a campaign.
 
+A draft piece of content is created with the campaign and linked to it: a
+blog post named after the campaign, or a video when `deliverable_type` is
+`youtube`. It has no body, and its slug is the reserved placeholder
+`campaign-draft-{campaign id}` until a post claims it (see
+`POST /content/{contentId}/claim-draft`). The response's `content_id` names it. If the
+piece can't be created the campaign is still returned, with `content_id`
+null. `POST /campaigns/from-brief` and the MCP `create_campaign` tool do
+the same.
+
 **Authentication:** Cognito.
 
 **Request body:**
@@ -862,6 +871,10 @@ trim. `?type=`, `?source=`, and `?status=` filter the merged set.
 
 Create a piece of content.
 
+A slug belongs to one piece per tenant. The piece and a slug-ownership row
+are written in one transaction, so two requests can't both take a slug.
+`409` when another piece already has it.
+
 **Request body:**
 
 | Field | Type | Required | Notes |
@@ -897,10 +910,92 @@ Update editable fields (`title`, `slug`, `type`, `source`, `status`,
 `publish_date`). A `null` clears a clearable field. `campaign_id` is routed
 through attach/detach (a `null` detaches) rather than a plain write.
 
+Changing `slug` moves the slug-ownership row in the same transaction as the
+update. `409` when another piece already has the new slug, and nothing is
+changed.
+
 ### DELETE /content/{contentId}
 
 Delete a piece and its children. Falls back to deleting a legacy blog row when
 there is no content row. `204 No Content`.
+
+### POST /content/match-draft
+
+Finds the campaign draft a post should fill. Every new campaign starts an
+empty draft piece; this lets a CI hook land the real post on it instead of
+creating a second, unlinked piece. Read-only. The caller takes the draft with
+`POST /content/{contentId}/claim-draft`.
+
+**Authentication:** Cognito or API key.
+
+**Request body:**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `title` | string | yes | 1-300 chars |
+| `slug` | string | no | kebab-case |
+| `description` | string | no | <=1000 chars |
+| `tags` | string[] | no | |
+| `excerpt` | string | no | Opening text of the post. Cut to 4000 chars |
+
+**Response:** `200`
+
+```json
+{
+  "match": {
+    "content_id": "01J...",
+    "title": "Acme launch",
+    "campaign_id": "01J...",
+    "campaign_name": "Acme launch",
+    "reason": "The post covers Acme Topics, which the brief asks for."
+  },
+  "existing": null
+}
+```
+
+`existing` is `null`, or `{ content_id, campaign_id }` when a recent draft
+already holds the post's `slug`, by the same lookup as
+`GET /content/by-slug/{slug}`. Update that record. `match` is then `null`.
+
+`match` is `null` when no draft clearly fits. Each listed draft is read back
+from the table with a consistent read before it is offered. Candidates are blog drafts with
+no body that still carry their placeholder slug, among the tenant's 100 most
+recent pieces. Their campaign must have a blog deliverable and must not be
+completed. The first 10 that qualify go to the model. A model compares the post with each campaign's
+name, sponsor, dates and brief summary, and only a high-confidence pick is
+returned. With no candidates there is no model call. A model failure is `502`.
+
+### POST /content/{contentId}/claim-draft
+
+Gives a campaign's empty draft to the post that fills it. One conditional
+write sets the post's slug, title and body. Use it with the `content_id` and
+`campaign_id` that `POST /content/match-draft` returned.
+
+**Authentication:** Cognito or API key.
+
+**Request body:**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `campaign_id` | string | yes | The campaign the draft is expected to belong to |
+| `slug` | string | yes | kebab-case. The post's slug |
+| `title` | string | yes | 1-300 chars |
+| `content_markdown` | string | yes | Non-empty |
+
+**Response:** `200` with the updated content record.
+
+A second claim with the same `slug` and `campaign_id` returns the record the
+first one made and writes nothing, so a retry or a parallel run of the same
+post is safe.
+
+**Errors:** `409` when another piece already has `slug`. `409` when the piece is no longer an untouched placeholder for that
+campaign: another post claimed it, it has a body, it was unlinked or relinked,
+it is not a blog draft, or it no longer exists. Nothing is written. Look the
+post up again by slug, then match again.
+
+Slugs that start with `campaign-draft-` are reserved. This endpoint and
+`POST /content` reject them with `400`. `PATCH /content/{contentId}` rejects
+one unless it is the record's current slug.
 
 ### POST /content/ask
 

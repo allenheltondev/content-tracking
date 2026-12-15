@@ -88,3 +88,25 @@ export function relativeTime(d: Date): string {
   const days = Math.floor(hours / 24);
   return `${days}d ago`;
 }
+
+// "Dec 4, 2026" for a YYYY-MM-DD date or an ISO timestamp, read in UTC so
+// a plain date never slips a day. The raw string for unparseable input.
+export function formatShortDate(iso: string): string {
+  const d = new Date(iso.length <= 10 ? `${iso}T00:00:00Z` : iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(d);
+}
+
+// Whole days from today to a YYYY-MM-DD date, in UTC. Positive is ahead,
+// negative is past.
+export function daysUntil(dateStr: string): number {
+  const target = Date.parse(`${dateStr.slice(0, 10)}T00:00:00Z`);
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((target - today) / 86_400_000);
+}

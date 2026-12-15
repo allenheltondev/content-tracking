@@ -32,26 +32,25 @@ function readStoredTheme(): AppTheme {
   return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
 }
 
-// Side-rail nav. `section` groups consecutive items under a heading; the
-// app has enough destinations that a vertical rail reads better than a
-// crowded top bar.
+// Side-rail nav, grouped by the job each screen serves. `section` groups
+// consecutive items under a heading; Home sits above the groups.
 //
-// Content leads: a creator's central object is a piece of content, so it
-// heads the rail. A campaign is an optional sponsorship you hang off a
-// content piece, so Campaigns/Vendors/Revenue/Insights are grouped under
-// "Sponsorships" below the content-authoring tools. The legacy "Blogs"
-// item is folded into the unified Content hub.
-const NAV: ReadonlyArray<{ label: string; to: string; section: string }> = [
+// Content is what you publish and when. Writing holds the tools that help
+// you draft it. Sponsorships is the paid work: the campaigns, who pays for
+// them, what they earn, how their posts perform, and the kit that sells the
+// next one.
+const NAV: ReadonlyArray<{ label: string; to: string; section?: string }> = [
+  { label: 'Home', to: '/' },
   { label: 'Content', to: '/content', section: 'Content' },
   { label: 'Calendar', to: '/calendar', section: 'Content' },
-  { label: 'Compose', to: '/compose', section: 'Content' },
-  { label: 'My Voice', to: '/voice', section: 'Content' },
-  { label: 'Content Radar', to: '/content-radar', section: 'Content' },
-  { label: 'Media kit', to: '/media-kit', section: 'Content' },
+  { label: 'Content Radar', to: '/content-radar', section: 'Writing' },
+  { label: 'Compose', to: '/compose', section: 'Writing' },
+  { label: 'Voice', to: '/voice', section: 'Writing' },
   { label: 'Campaigns', to: '/campaigns', section: 'Sponsorships' },
-  { label: 'Vendors', to: '/vendors', section: 'Sponsorships' },
+  { label: 'Sponsors', to: '/vendors', section: 'Sponsorships' },
   { label: 'Revenue', to: '/revenue', section: 'Sponsorships' },
   { label: 'Insights', to: '/insights', section: 'Sponsorships' },
+  { label: 'Media kit', to: '/media-kit', section: 'Sponsorships' },
   { label: 'Settings', to: '/settings', section: 'Account' },
 ];
 
@@ -71,8 +70,10 @@ export default function App(): ReactElement {
     section: item.section,
     icon: navIcons[item.to],
     // Keep the section active for nested routes too (e.g. a campaign
-    // detail page keeps "Campaigns" highlighted).
-    active: location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+    // detail page keeps "Campaigns" highlighted). Home matches exactly.
+    active:
+      location.pathname === item.to ||
+      (item.to !== '/' && location.pathname.startsWith(`${item.to}/`)),
   }));
 
   const displayName = user

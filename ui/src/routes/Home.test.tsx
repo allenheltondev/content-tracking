@@ -1,0 +1,136 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { Campaign, ContentSummary, RevenueResponse } from '../api/types';
+
+vi.mock('../auth/config', () => ({
+  env: { apiBaseUrl: 'https://api.test', awsRegion: 'us-east-1', userPoolClientId: 'test' },
+}));
+vi.mock('../auth/useApiFetch', async (orig) => ({
+  ...(await orig<typeof import('../auth/useApiFetch')>()),
+  useApiFetch: () => vi.fn(),
+}));
+vi.mock('../api/campaigns', () => ({ listAllCampaigns: vi.fn() }));
+vi.mock('../api/content', () => ({ listContent: vi.fn() }));
+vi.mock('../api/revenue', () => ({ getRevenue: vi.fn() }));
+vi.mock('../api/vendors', () => ({ listAllVendors: vi.fn() }));
+vi.mock('../components/UploadBriefButton', () => ({ default: () => null }));
+
+const { listAllCampaigns } = await import('../api/campaigns');
+const { listContent } = await import('../api/content');
+const { getRevenue } = await import('../api/revenue');
+const { listAllVendors } = await import('../api/vendors');
+const { default: Home } = await import('./Home');
+
+function day(offset: number): string {
+  return new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+}
+
+function campaign(id: string, over: Partial<Campaign>): Campaign {
+  return {
+    campaign_id: id,
+    name: id,
+    sponsor: null,
+    vendor_id: null,
+    content_id: null,
+    startDate: null,
+    endDate: null,
+    status: 'active',
+    payout: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    ...over,
+  } as Campaign;
+}
+
+function piece(id: string, over: Partial<ContentSummary>): ContentSummary {
+  return {
+    content_id: id,
+    title: id,
+    type: 'blog',
+    status: 'draft',
+    campaign_id: null,
+    publish_date: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+    ...over,
+  } as ContentSummary;
+}
+
+const revenue = {
+  currency: 'USD',
+  booked: { amount: 1000, campaignCount: 1 },
+  received: { amount: 400, campaignCount: 1 },
+  total: { amount: 1000, campaignCount: 1 },
+  groups: [],
+} as unknown as RevenueResponse;
+
+function renderHome(): void {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Home />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function attentionPanel(): Promise<HTMLElement> {
+  const heading = await screen.findByRole('heading', { name: 'Needs attention' });
+  return heading.closest('.card') as HTMLElement;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getRevenue).mockResolvedValue(revenue);
+  vi.mocked(listAllVendors).mockResolvedValue({ vendors: [] });
+});
+
+describe('Home', () => {
+  it('lists overdue, due-soon, unpaid and soon-to-publish work, most urgent first', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({
+      campaigns: [
+        campaign('Due soon', { endDate: day(3) }),
+        campaign('Overdue', { endDate: day(-2) }),
+        campaign('Far off', { endDate: day(30) }),
+        campaign('Owed', {
+          status: 'completed',
+          endDate: day(-40),
+          payout: { amount: 500, currency: 'USD', paid: false, paid_at: null, invoice_ref: null },
+        }),
+        campaign('Settled', {
+          status: 'completed',
+          payout: { amount: 500, currency: 'USD', paid: true, paid_at: null, invoice_ref: null },
+        }),
+      ],
+    });
+    vi.mocked(listContent).mockResolvedValue({
+      content: [
+        piece('Going out', { status: 'scheduled', publish_date: day(1) }),
+        piece('Just a draft', {}),
+      ],
+      nextStartKey: null,
+    });
+    renderHome();
+
+    const panel = await attentionPanel();
+    const titles = within(panel)
+      .getAllByRole('link')
+      .map((a) => a.textContent);
+    expect(titles).toEqual(['Overdue', 'Going out', 'Due soon', 'Owed']);
+    expect(within(panel).getByText('2d overdue')).toBeInTheDocument();
+    expect(within(panel).getByText('Publishes tomorrow')).toBeInTheDocument();
+    expect(within(panel).getByText('Unpaid')).toBeInTheDocument();
+  });
+
+  it('says so when nothing is waiting', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Far off', { endDate: day(30) })] });
+    vi.mocked(listContent).mockResolvedValue({ content: [piece('Just a draft', {})], nextStartKey: null });
+    renderHome();
+
+    const panel = await attentionPanel();
+    expect(within(panel).getByText('Nothing is due or waiting on you.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Just a draft' })).toBeInTheDocument();
+  });
+});

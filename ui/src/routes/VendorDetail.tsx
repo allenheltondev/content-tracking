@@ -72,6 +72,8 @@ export default function VendorDetail(): ReactElement {
     try {
       const created = await createCampaign(apiFetch, payload);
       void queryClient.invalidateQueries({ queryKey: ['vendor', vendorId, 'campaigns'] });
+      // A new campaign comes with a draft piece of content.
+      void queryClient.invalidateQueries({ queryKey: ['content'] });
       navigate(`/campaigns/${created.campaign_id}?tab=brief`);
     } catch (err) {
       setCreateCampaignError(err instanceof ApiError ? err.message : (err as Error).message);
@@ -119,7 +121,7 @@ export default function VendorDetail(): ReactElement {
   if (loadError) {
     return (
       <section className="space-y-2">
-        <h1 className="text-2xl font-semibold">Vendor not found</h1>
+        <h1 className="text-2xl font-semibold">Sponsor not found</h1>
         <p className="form-error">{loadError}</p>
         <Link to="/vendors" className="btn-link">
           Back to vendors
@@ -131,7 +133,7 @@ export default function VendorDetail(): ReactElement {
   if (!vendor) {
     return (
       <section>
-        <h1 className="text-2xl font-semibold">Vendor</h1>
+        <h1 className="text-2xl font-semibold">Sponsor</h1>
         <p className="text-muted-foreground">Loading...</p>
       </section>
     );
@@ -271,7 +273,7 @@ export default function VendorDetail(): ReactElement {
           <p className="text-muted-foreground">Loading campaigns...</p>
         )}
         {campaigns && campaigns.length === 0 && (
-          <p className="text-muted-foreground">No campaigns yet for this vendor.</p>
+          <p className="text-muted-foreground">No campaigns yet for this sponsor.</p>
         )}
         {campaigns && campaigns.length > 0 && (
           <div className="overflow-x-auto">

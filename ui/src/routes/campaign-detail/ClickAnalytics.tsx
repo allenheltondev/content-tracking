@@ -3,7 +3,7 @@ import type { Campaign, CampaignAnalyticsResponse } from '../../api/types';
 import Tile from '../../components/Tile';
 import { fmtPercentWhole, formatDate, truncate } from '../../lib/format';
 
-// Click analytics for the Analytics tab: summary tiles, per-dimension
+// Click analytics for the Results tab: summary tiles, per-dimension
 // breakdowns, the per-link table, and the served-path diagnostic.
 
 

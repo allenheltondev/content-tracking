@@ -18,10 +18,20 @@ function fakeClient(overrides = {}) {
   const calls = [];
   const base = {
     findBySlug: async () => null,
+    matchDraft: async () => null,
+    claimDraft: async (id, f) => { calls.push(['claim', id, f]); return { content_id: id, campaign_id: f.campaign_id }; },
     createContent: async (f) => { calls.push(['create', f]); return { content_id: 'C1' }; },
     updateContent: async (id, f) => { calls.push(['update', id, f]); return { content_id: id }; },
   };
-  return { client: { ...base, ...overrides }, calls };
+  const client = { ...base, ...overrides };
+  // Tests hand matchDraft a bare match (or null); the client's real shape is
+  // { match, existing }.
+  const rawMatch = client.matchDraft;
+  client.matchDraft = async (p) => {
+    const r = await rawMatch(p);
+    return r && ('existing' in r || 'match' in r) ? r : { match: r ?? null, existing: null };
+  };
+  return { client, calls };
 }
 
 test('contentPayload publishes with the full metadata set', () => {
@@ -177,4 +187,60 @@ test('a real Hugo post publishes with its date as the voice anchor', async () =>
   // The body is everything after the front-matter block, blank line included —
   // the same string the review's suggestion offsets index into.
   assert.equal(payload.content_markdown, '\nThe body.');
+});
+
+test('publishPost fills a campaign draft for a post that skipped review, keeping it sponsored', async () => {
+  const { client, calls } = fakeClient({
+    matchDraft: async () => ({ content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'r' }),
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+
+  assert.equal(res.created, false);
+  assert.equal(res.contentId, 'C7');
+  assert.equal(res.campaignName, 'Acme launch');
+  assert.deepEqual(calls[0].slice(0, 2), ['claim', 'C7']);
+  assert.deepEqual(Object.keys(calls[0][2]).sort(), ['campaign_id', 'content_markdown', 'slug', 'title']);
+  assert.equal(calls[0][2].slug, 'my-post');
+  assert.deepEqual(calls[1].slice(0, 2), ['update', 'C7']);
+  assert.equal('source' in calls[1][2], false);
+});
+
+test('publishPost updates a record the slug lookup missed but the candidate check found', async () => {
+  const { client, calls } = fakeClient({
+    matchDraft: async () => ({ match: null, existing: { content_id: 'C7', campaign_id: 'K1' } }),
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+  assert.equal(res.created, false);
+  assert.deepEqual(calls.map((c) => c[0]), ['update']);
+  assert.equal(calls[0][1], 'C7');
+});
+
+test('publishPost updates the record a parallel run created when its own create is refused', async () => {
+  const found = [null, { content_id: 'C5' }];
+  const { client, calls } = fakeClient({
+    findBySlug: async () => found.shift(),
+    createContent: async () => { throw Object.assign(new Error('slug taken'), { status: 409 }); },
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+  assert.equal(res.created, false);
+  assert.equal(res.contentId, 'C5');
+  assert.deepEqual(calls.map((c) => c[0]), ['update']);
+  assert.equal('source' in calls[0][2], false);
+});
+
+test('publishPost creates its own record when another post took the matched draft first', async () => {
+  const matches = [{ content_id: 'C7', campaign_id: 'K1', campaign_name: 'Acme launch', reason: 'r' }, null];
+  const { client, calls } = fakeClient({
+    matchDraft: async () => matches.shift(),
+    claimDraft: async () => { throw Object.assign(new Error('taken'), { status: 409 }); },
+  });
+  const res = await publishPost(client, POST, { postsDir: 'content/' });
+
+  assert.equal(res.created, true);
+  assert.deepEqual(calls.map((c) => c[0]), ['create']);
+});
+
+test('an update never sends source, so a sponsored record stays sponsored', () => {
+  assert.equal('source' in contentPayload(POST, { forUpdate: true }), false);
+  assert.equal(contentPayload(POST).source, 'owned');
 });

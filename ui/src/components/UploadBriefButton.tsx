@@ -60,6 +60,8 @@ function UploadBriefModal({ onClose }: { onClose: () => void }): ReactElement {
         fileName: file.name,
       });
       void queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      // A new campaign comes with a draft piece of content.
+      void queryClient.invalidateQueries({ queryKey: ['content'] });
       navigate(`/campaigns/${campaign.campaign_id}?tab=brief`);
     } catch (err) {
       setError(briefErrorMessage(err));

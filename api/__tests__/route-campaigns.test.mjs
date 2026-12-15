@@ -8,6 +8,9 @@ process.env.TABLE_NAME = "test-booked";
 // exercised in isolation.
 jest.unstable_mockModule("../services/idempotency.mjs", () => ({ withIdempotency: (fn) => fn }));
 jest.unstable_mockModule("../services/activity.mjs", () => ({ trackActivity: jest.fn(), ACTIVITY_SERVICE: "booked" }));
+jest.unstable_mockModule("../services/campaign-content.mjs", () => ({
+  startCampaignContent: jest.fn(async (_tenantId, campaign) => ({ ...campaign, contentId: "K1" })),
+}));
 jest.unstable_mockModule("../services/bedrock/brief.mjs", () => ({ reviewDraft: jest.fn(), summarizeBrief: jest.fn() }));
 jest.unstable_mockModule("../services/google-docs.mjs", () => ({ extractGoogleDocId: jest.fn(), fetchGoogleDocText: jest.fn() }));
 jest.unstable_mockModule("../services/s3.mjs", () => ({
@@ -125,6 +128,11 @@ describe("routes/campaigns — vendor ownership on link", () => {
       expect(res.statusCode).toBe(201);
       expect(assertVendorOwned).toHaveBeenCalledWith(VENDOR_ID, SUB);
       expect(createCampaign).toHaveBeenCalledWith(expect.objectContaining({ vendorId: VENDOR_ID, tenantId: SUB }));
+    });
+
+    test("returns the campaign linked to its new draft piece", async () => {
+      const res = await post()(ctx({ body: { name: "Launch" } }));
+      expect(JSON.parse(res.body).content_id).toBe("K1");
     });
 
     test("404s a foreign/unknown vendor and never writes the campaign", async () => {

@@ -13,7 +13,7 @@ import type {
   RecommendationPriority,
 } from '../api/types';
 
-// "Boost engagement" panel for the Analytics tab. For each tracked content
+// "Boost engagement" panel for the Results tab. For each tracked content
 // post (Medium / dev.to) it surfaces AI suggestions — generated on demand via
 // the backend's Bedrock pipeline — for where else to cross-post or promote the
 // piece. Generation is explicit (it costs a model call); a previously
@@ -40,7 +40,7 @@ export default function EngagementRecommendationsSection({
       </div>
       {posts.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Add a Medium or dev.to post on the Promotion tab to get suggestions for promoting it.
+          Add a Medium or dev.to post on the Posts tab to get suggestions for promoting it.
         </p>
       ) : (
         <div className="space-y-3">

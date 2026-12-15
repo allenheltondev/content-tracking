@@ -5,6 +5,7 @@ process.env.TABLE_NAME = "test-booked";
 jest.unstable_mockModule("../services/idempotency.mjs", () => ({ withIdempotency: (fn) => fn }));
 jest.unstable_mockModule("../domain/content.mjs", () => ({
   attachCampaign: jest.fn(),
+  claimCampaignDraft: jest.fn(),
   createContent: jest.fn(),
   deleteContent: jest.fn(),
   detachCampaign: jest.fn(),
@@ -34,13 +35,14 @@ jest.unstable_mockModule("../services/bedrock/qa.mjs", () => ({
   answerContentQuestion: jest.fn(),
 }));
 // Content cross-post collaborators (POST /content/:id/crosspost).
+jest.unstable_mockModule("../services/draft-match.mjs", () => ({ findCampaignDraftFor: jest.fn() }));
 jest.unstable_mockModule("../domain/tenant.mjs", () => ({ getTenant: jest.fn() }));
 jest.unstable_mockModule("../services/blog-credentials.mjs", () => ({ getBlogCredentials: jest.fn() }));
 jest.unstable_mockModule("../services/parse-blog.mjs", () => ({ transformBlogForPlatform: jest.fn() }));
 jest.unstable_mockModule("../services/blog-platforms/index.mjs", () => ({ getAdapter: jest.fn() }));
 
 const {
-  attachCampaign, createContent, deleteContent, detachCampaign, findContentBySlug, getContent,
+  attachCampaign, claimCampaignDraft, createContent, deleteContent, detachCampaign, findContentBySlug, getContent,
   listContentByTenant, listContentStats, listPublishVariants, putPublishVariant,
   setPlatformLink, putStatsSnapshot, updateContent,
 } = await import("../domain/content.mjs");
@@ -462,6 +464,112 @@ describe("POST /content/ask", () => {
 });
 
 describe("automation surface (API key)", () => {
+  test("POST /content/match-draft returns the campaign draft a post should fill", async () => {
+    const { findCampaignDraftFor } = await import("../services/draft-match.mjs");
+    findCampaignDraftFor.mockResolvedValue({
+      content: { contentId: "C9", title: "Acme launch" },
+      campaign: { campaignId: "K1", name: "Acme launch" },
+      reason: "About Acme's product.",
+    });
+    const res = await routes["POST /content/match-draft"](
+      ctx({ body: { title: "Building with Acme", slug: "building-with-acme", excerpt: "x".repeat(9000) }, authSource: "apikey" }),
+    );
+    const [tenant, post] = findCampaignDraftFor.mock.calls[0];
+    expect(tenant).toBe(SUB);
+    expect(post).toMatchObject({ title: "Building with Acme", slug: "building-with-acme" });
+    expect(post.excerpt).toHaveLength(4000);
+    expect(JSON.parse(res.body).existing).toBeNull();
+    expect(JSON.parse(res.body).match).toEqual({
+      content_id: "C9",
+      title: "Acme launch",
+      campaign_id: "K1",
+      campaign_name: "Acme launch",
+      reason: "About Acme's product.",
+    });
+  });
+
+  test("POST /content/match-draft answers null when nothing fits, and needs a title", async () => {
+    const { findCampaignDraftFor } = await import("../services/draft-match.mjs");
+    findCampaignDraftFor.mockResolvedValue(null);
+    const res = await routes["POST /content/match-draft"](ctx({ body: { title: "Mine" } }));
+    expect(JSON.parse(res.body)).toEqual({ match: null, existing: null });
+    findCampaignDraftFor.mockResolvedValue({ existing: { contentId: "C7", campaignId: "K1" } });
+    const hit = await routes["POST /content/match-draft"](ctx({ body: { title: "Mine", slug: "mine" } }));
+    expect(JSON.parse(hit.body)).toEqual({ match: null, existing: { content_id: "C7", campaign_id: "K1" } });
+    await expect(routes["POST /content/match-draft"](ctx({ body: {} }))).rejects.toThrow(/title/);
+    await expect(routes["POST /content/match-draft"](ctx({ body: { title: "x" }, authSource: "sibling" })))
+      .rejects.toThrow(/dashboard sign-in or an API key/);
+  });
+
+  test("POST /content/:contentId/claim-draft hands the campaign's placeholder to the post", async () => {
+    claimCampaignDraft.mockResolvedValue({ contentId: "C9", slug: "building-with-acme", title: "Building with Acme", campaignId: "K1", tags: [] });
+    const res = await routes["POST /content/:contentId/claim-draft"](ctx({
+      params: { contentId: "C9" },
+      body: { campaign_id: "K1", slug: "building-with-acme", title: "Building with Acme", content_markdown: "The post." },
+      authSource: "apikey",
+    }));
+    expect(claimCampaignDraft).toHaveBeenCalledWith(SUB, "C9", {
+      campaignId: "K1",
+      placeholderSlug: "campaign-draft-k1",
+      slug: "building-with-acme",
+      title: "Building with Acme",
+      contentMarkdown: "The post.",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ content_id: "C9", slug: "building-with-acme", campaign_id: "K1" });
+  });
+
+  test("POST /content/:contentId/claim-draft passes a lost claim through as a 409 and validates its body", async () => {
+    const { ConflictError } = await import("../services/errors.mjs");
+    const body = { campaign_id: "K1", slug: "my-post", title: "Mine", content_markdown: "Body." };
+    claimCampaignDraft.mockRejectedValue(new ConflictError("taken"));
+    await expect(routes["POST /content/:contentId/claim-draft"](ctx({ params: { contentId: "C9" }, body })))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    const claim = (over) => routes["POST /content/:contentId/claim-draft"](ctx({ params: { contentId: "C9" }, body: { ...body, ...over } }));
+    await expect(claim({ campaign_id: undefined })).rejects.toThrow(/campaign_id/);
+    await expect(claim({ content_markdown: "  " })).rejects.toThrow(/content_markdown/);
+    await expect(claim({ slug: "campaign-draft-k2" })).rejects.toThrow(/reserved/);
+  });
+
+  test("POST /content refuses a slug in the reserved campaign-draft namespace", async () => {
+    await expect(routes["POST /content"](ctx({
+      body: { type: "blog", source: "owned", status: "draft", title: "x", slug: "campaign-draft-k1", content_markdown: "Body." },
+    }))).rejects.toThrow(/reserved/);
+  });
+
+  test("PATCH refuses to move an ordinary record into the reserved slug namespace", async () => {
+    getContent.mockResolvedValue({ contentId: "C1", slug: "my-post", title: "Mine", tags: [] });
+    await expect(routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1", title: "Mine" } }),
+    )).rejects.toThrow(/reserved/);
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
+  test("PATCH refuses to rename one placeholder to another placeholder's slug", async () => {
+    getContent.mockResolvedValue({ contentId: "C1", slug: "campaign-draft-k1", campaignId: "K1", tags: [] });
+    await expect(routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k2" } }),
+    )).rejects.toThrow(/reserved/);
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
+  test("PATCH lets a placeholder echo its own reserved slug and never writes it", async () => {
+    const row = { contentId: "C1", slug: "campaign-draft-k1", campaignId: "K1", title: "Acme", tags: [] };
+    getContent.mockResolvedValue(row);
+    updateContent.mockResolvedValue({ ...row, title: "Acme launch" });
+    const res = await routes["PATCH /content/:contentId"](
+      ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1", title: "Acme launch" } }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(updateContent).toHaveBeenCalledWith(SUB, "C1", { title: "Acme launch" });
+
+    updateContent.mockClear();
+    const echo = await routes["PATCH /content/:contentId"](ctx({ params: { contentId: "C1" }, body: { slug: "campaign-draft-k1" } }));
+    expect(echo.statusCode).toBe(200);
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
   test("GET /content/by-slug/:slug resolves a slug to its content", async () => {
     findContentBySlug.mockResolvedValue({ contentId: "C1", slug: "my-post", title: "My Post", tags: [] });
     const res = await routes["GET /content/by-slug/:slug"](ctx({ params: { slug: "my-post" } }));

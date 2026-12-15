@@ -46,12 +46,12 @@ const BUCKET_COPY: Record<Bucket, { title: string; empty: string }> = {
   social: {
     title: 'Social engagement',
     empty:
-      'No social posts tracked yet. Add posts from the Promotion tab to chart engagement over time.',
+      'No social posts tracked yet. Add posts from the Posts tab to chart engagement over time.',
   },
   content: {
-    title: 'Content engagement',
+    title: 'Cross-post engagement',
     empty:
-      'No content posts tracked yet. Add Medium or dev.to posts from the Promotion tab to chart engagement over time.',
+      'No cross-posts tracked yet. Add Medium or dev.to posts from the Posts tab to chart engagement over time.',
   },
 };
 
