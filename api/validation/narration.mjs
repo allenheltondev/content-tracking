@@ -14,6 +14,14 @@ const ID_MAX = 200;
 const URL_MAX = 2000;
 const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
+// One form for every timestamp, so stored values compare as strings.
+function requireInstant(value, name) {
+  if (typeof value !== "string" || !ISO_INSTANT_RE.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new BadRequestError(`${name} must be an ISO timestamp`);
+  }
+  return new Date(value).toISOString();
+}
+
 function requireId(value, name) {
   if (typeof value !== "string" || !value || value.length > ID_MAX) {
     throw new BadRequestError(`${name} is required`);
@@ -22,7 +30,7 @@ function requireId(value, name) {
 }
 
 // The detail of a `Narration Updated` event. Returns
-// { tenantId, contentId, trackId, status, audioUrl?, occurredAt }. The audio
+// { tenantId, contentId, trackId, status, occurredAt, audioUrl?, publishedAt? }. The audio
 // app signs users in from the same pool, so its `userId` (the Cognito sub) is
 // the tenant id here.
 export function validateNarrationUpdate(detail) {
@@ -39,16 +47,23 @@ export function validateNarrationUpdate(detail) {
     throw new BadRequestError(`status must be one of: ${NARRATION_EVENT_STATUSES.join(", ")}`);
   }
   out.status = detail.status;
-  if (typeof detail.occurredAt !== "string" || !ISO_INSTANT_RE.test(detail.occurredAt) || Number.isNaN(Date.parse(detail.occurredAt))) {
-    throw new BadRequestError("occurredAt must be an ISO timestamp");
+  out.occurredAt = requireInstant(detail.occurredAt, "occurredAt");
+  // The public file can come with any status: a recording that has left the
+  // post still reports the file it published for it.
+  const hasFile = detail.audioUrl !== undefined && detail.audioUrl !== null;
+  if (out.status === "published" && !hasFile) {
+    throw new BadRequestError("audioUrl is required when status is published");
   }
-  // One form for every timestamp, so stored values compare as strings.
-  out.occurredAt = new Date(detail.occurredAt).toISOString();
-  if (out.status === "published") {
+  if (hasFile) {
     if (typeof detail.audioUrl !== "string" || detail.audioUrl.length > URL_MAX || !/^https:\/\/[^\s]+$/.test(detail.audioUrl)) {
-      throw new BadRequestError("audioUrl must be an https URL when status is published");
+      throw new BadRequestError("audioUrl must be an https URL");
     }
     out.audioUrl = detail.audioUrl;
+    // When the file was published, which is not when this update was made.
+    // A producer that leaves it out is saying they are the same.
+    out.publishedAt = detail.publishedAt === undefined || detail.publishedAt === null
+      ? out.occurredAt
+      : requireInstant(detail.publishedAt, "publishedAt");
   }
   return out;
 }

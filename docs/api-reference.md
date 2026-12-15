@@ -941,9 +941,12 @@ in any order:
   recording cannot be brought back by an older link.
 - The linked recording is the one changed most recently among those not
   unlinked.
-- The public file is ordered by its own publish time, apart from which
-  recording is linked. A publish that arrives after a newer recording's link,
-  or after its own recording's unlink, still counts.
+- The public file is ordered by its own publish time (`publishedAt` in the
+  event), apart from which recording is linked and from when the event was
+  made. A publish that arrives after a newer recording's link, or after its
+  own recording's unlink, still counts. An event with any status can carry
+  the file, so a recording that has left the post still reports what it
+  published for it, and repeating an old publication does not make it new.
 - Changes carrying the same instant resolve by a fixed rule, and every write
   is conditional on a version counter.
 

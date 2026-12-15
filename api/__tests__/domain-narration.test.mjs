@@ -18,7 +18,9 @@ const T4 = "2026-12-01T13:00:00.000Z";
 const URL_A = "https://cdn.example/audio/a.mp3";
 const URL_B = "https://cdn.example/audio/b.mp3";
 
-const ev = (trackId, status, occurredAt, audioUrl) => ({ trackId, status, occurredAt, ...(audioUrl ? { audioUrl } : {}) });
+const ev = (trackId, status, occurredAt, audioUrl, publishedAt) => ({
+  trackId, status, occurredAt, ...(audioUrl ? { audioUrl } : {}), ...(publishedAt ? { publishedAt } : {}),
+});
 
 // Applies events in the given order; a dropped event leaves the state as is.
 const play = (events) => events.reduce((state, e) => mergeNarration(state, e) ?? state, null);
@@ -89,6 +91,24 @@ describe("mergeNarration", () => {
     expectOrderFree(
       [ev("a", "published", T2, URL_A), ev("b", "recorded", T3), ev("b", "published", T4, URL_B), ev("a", "unlinked", T3)],
       { status: "published", track_id: "b", audio_url: URL_B, published_at: T4, updated_at: T4 },
+    );
+  });
+
+  test("a file is ordered by when it was published, not by when it was reported", () => {
+    // A published at T1 and B at T2. A is linked again at T4 and repeats its
+    // old publication: the link is new, the file is not, so B's stays.
+    expectOrderFree(
+      [ev("a", "published", T1, URL_A, T1), ev("b", "published", T2, URL_B, T2), ev("b", "unlinked", T3, URL_B, T2), ev("a", "published", T4, URL_A, T1)],
+      { status: "published", track_id: "a", audio_url: URL_B, published_at: T2, updated_at: T4 },
+    );
+  });
+
+  test("a recording that has left the post still reports the file it published for it", () => {
+    // Publishing started while A was linked and finished after it was
+    // unlinked: the only report of the file comes with status unlinked.
+    expectOrderFree(
+      [ev("a", "recorded", T1), ev("a", "unlinked", T2), ev("a", "unlinked", T3, URL_A, T3)],
+      { status: "published", track_id: null, audio_url: URL_A, published_at: T3, updated_at: T3 },
     );
   });
 

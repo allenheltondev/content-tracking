@@ -35,20 +35,24 @@ function isNewer(at, status, seen) {
 
 // The narration a piece holds after one reported change, or null when the
 // change adds nothing (stale, or a repeat).
-export function mergeNarration(current, { trackId, status, audioUrl, occurredAt }) {
+export function mergeNarration(current, { trackId, status, audioUrl, publishedAt, occurredAt }) {
   const tracks = { ...(current?.tracks ?? {}) };
   let published = current?.published;
   let floor = current?.floor;
   let changed = false;
 
-  // The public file, by its own clock. Equal instants go to the higher
-  // recording id, only so the outcome does not depend on arrival order.
-  if (status === "published") {
+  // The public file, by its own clock (when it was published, which an
+  // update can repeat long afterwards) and whatever the recording's status:
+  // a recording that has left the post still reports the file it published
+  // for it. Equal instants go to the higher recording id, only so the outcome
+  // does not depend on arrival order.
+  if (audioUrl) {
+    const at = publishedAt ?? occurredAt;
     const later = !published
-      || occurredAt > published.at
-      || (occurredAt === published.at && trackId > published.trackId);
+      || at > published.at
+      || (at === published.at && trackId > published.trackId);
     if (later) {
-      published = { audioUrl, at: occurredAt, trackId };
+      published = { audioUrl, at, trackId };
       changed = true;
     }
   }

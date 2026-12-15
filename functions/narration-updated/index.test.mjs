@@ -26,20 +26,33 @@ describe("narration-updated", () => {
       trackId: "track-1",
       status: "published",
       audioUrl: "https://cdn.example/audio/my_post.mp3",
+      publishedAt: "2026-12-01T10:00:00.000Z",
+      occurredAt: "2026-12-01T10:00:00.000Z",
+    });
+  });
+
+  test("reads the file's own publish time, and accepts a file from a recording that has left the post", async () => {
+    await handler({ detail: detail({ status: "unlinked", publishedAt: "2026-11-01T09:00:00Z", occurredAt: "2026-12-01T10:00:00.000Z" }) });
+    expect(applyNarrationUpdate.mock.calls[0][2]).toEqual({
+      trackId: "track-1",
+      status: "unlinked",
+      audioUrl: "https://cdn.example/audio/my_post.mp3",
+      publishedAt: "2026-11-01T09:00:00.000Z",
       occurredAt: "2026-12-01T10:00:00.000Z",
     });
   });
 
   test("drops a malformed event without retrying", async () => {
     for (const bad of [undefined, detail({ status: "deleted" }), detail({ userId: "" }), detail({ contentId: "nope" }),
-      detail({ occurredAt: "yesterday" }), detail({ audioUrl: "http://insecure.example/a.mp3" }), detail({ audioUrl: undefined })]) {
+      detail({ occurredAt: "yesterday" }), detail({ audioUrl: "http://insecure.example/a.mp3" }), detail({ audioUrl: undefined }),
+      detail({ publishedAt: "last week" }), detail({ status: "enhanced", audioUrl: "ftp://x/a.mp3" })]) {
       await expect(handler({ detail: bad })).resolves.toEqual({ outcome: "invalid" });
     }
     expect(applyNarrationUpdate).not.toHaveBeenCalled();
   });
 
-  test("an audio URL is only read from a published change", async () => {
-    await handler({ detail: detail({ status: "enhanced" }) });
+  test("a change with no file carries none", async () => {
+    await handler({ detail: detail({ status: "enhanced", audioUrl: undefined }) });
     expect(applyNarrationUpdate.mock.calls[0][2]).toEqual({ trackId: "track-1", status: "enhanced", occurredAt: "2026-12-01T10:00:00.000Z" });
   });
 
