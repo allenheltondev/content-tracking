@@ -954,8 +954,8 @@ creating a second, unlinked piece. Read-only. The caller takes the draft with
 ```
 
 `existing` is `null`, or `{ content_id, campaign_id }` when a recent draft
-already has the post's `slug`. Update that record. `match` is then `null`.
-This is a second check behind the by-slug lookup.
+already holds the post's `slug`, by the same lookup as
+`GET /content/by-slug/{slug}`. Update that record. `match` is then `null`.
 
 `match` is `null` when no draft clearly fits. Each listed draft is read back
 from the table with a consistent read before it is offered. Candidates are blog drafts with

@@ -508,11 +508,15 @@ export async function updateContent(tenantId, contentId, fields) {
     if (!current) throw new NotFoundError("Content", contentId);
     if (current.slug !== fields.slug) return renameContent(tenantId, current, fields);
   }
+  // The slug only ever changes inside renameContent's transaction. An
+  // unchanged slug echoed back by an edit form is left out of this write, so
+  // it can't put the old slug back over a rename that commits in between.
+  const { slug: _unchanged, ...rest } = fields;
   return mapConditionalFailure("Content", contentId, async () => {
     const result = await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
       Key: contentKey(tenantId, contentId),
-      ...buildContentUpdateExpression(fields),
+      ...buildContentUpdateExpression(rest),
       ConditionExpression: "attribute_exists(sk)",
       ReturnValues: "ALL_NEW",
     }));

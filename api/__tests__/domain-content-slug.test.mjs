@@ -158,6 +158,38 @@ describe("content slug ownership", () => {
       expect(slugRow("my-post").contentId).toBe(item.contentId);
     });
 
+    // The edit form echoes the slug on every save. Save S reads the piece
+    // (slug "first"), a rename to "second" commits, then S writes.
+    test("an unchanged-slug save that interleaves with a rename does not put the old slug back", async () => {
+      const item = await createContent(TENANT, post("first"));
+      const real = DynamoDBDocumentClient.prototype.send;
+      let renamed = false;
+      DynamoDBDocumentClient.prototype.send = jest.fn(async (command) => {
+        // Let the rename commit between the save's read and its write.
+        if (!renamed && command.constructor.name === "UpdateCommand") {
+          renamed = true;
+          await updateContent(TENANT, item.contentId, { slug: "second" });
+        }
+        return real(command);
+      });
+
+      const saved = await updateContent(TENANT, item.contentId, { slug: "first", title: "Edited" });
+
+      expect(saved).toMatchObject({ slug: "second", title: "Edited" });
+      expect(root(item.contentId).slug).toBe("second");
+      expect(slugRow("second").contentId).toBe(item.contentId);
+      expect(slugRow("first")).toBeUndefined();
+    });
+
+    test("an unchanged slug is never part of the plain update", async () => {
+      const item = await createContent(TENANT, post("my-post"));
+      const send = DynamoDBDocumentClient.prototype.send;
+      await updateContent(TENANT, item.contentId, { slug: "my-post", title: "Edited" });
+      const update = send.mock.calls.map(([c]) => c).find((c) => c.constructor.name === "UpdateCommand").input;
+      expect(update.UpdateExpression).not.toMatch(/#slug/);
+      expect(update.ExpressionAttributeNames["#slug"]).toBeUndefined();
+    });
+
     test("renaming one of two older pieces that share a slug leaves the other its row", async () => {
       seedLegacy("OLDER", "shared", "2025-01-01T00:00:00.000Z");
       seedLegacy("NEWER", "shared", "2025-06-01T00:00:00.000Z");

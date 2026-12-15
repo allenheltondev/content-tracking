@@ -2,13 +2,13 @@ import { jest } from "@jest/globals";
 
 process.env.TABLE_NAME = "test-booked";
 
-jest.unstable_mockModule("../domain/content.mjs", () => ({ findContent: jest.fn(), listContentByTenant: jest.fn() }));
+jest.unstable_mockModule("../domain/content.mjs", () => ({ findContent: jest.fn(), findContentBySlug: jest.fn(), listContentByTenant: jest.fn() }));
 jest.unstable_mockModule("../domain/campaign.mjs", () => ({ findCampaign: jest.fn() }));
 jest.unstable_mockModule("../domain/brief.mjs", () => ({ getBriefForCampaign: jest.fn() }));
 jest.unstable_mockModule("../domain/vendor.mjs", () => ({ findVendor: jest.fn() }));
 jest.unstable_mockModule("../services/bedrock/draft-match.mjs", () => ({ pickCampaignDraft: jest.fn() }));
 
-const { findContent, listContentByTenant } = await import("../domain/content.mjs");
+const { findContent, findContentBySlug, listContentByTenant } = await import("../domain/content.mjs");
 const { findCampaign } = await import("../domain/campaign.mjs");
 const { getBriefForCampaign } = await import("../domain/brief.mjs");
 const { findVendor } = await import("../domain/vendor.mjs");
@@ -34,6 +34,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   table = new Map();
   findContent.mockImplementation(async (_tenant, id) => table.get(id) ?? null);
+  // The slug-ownership lookup. Nothing holds the post's slug unless a test says so.
+  findContentBySlug.mockResolvedValue(null);
   findCampaign.mockImplementation(async (id) => ({ campaignId: id, name: `Campaign ${id}`, tenantId: TENANT, status: "active", sponsor: "Typed" }));
   getBriefForCampaign.mockResolvedValue(null);
   findVendor.mockResolvedValue(null);
@@ -125,19 +127,36 @@ describe("findCampaignDraftFor", () => {
     expect(findContent).toHaveBeenCalledWith(TENANT, "C1", { consistent: true });
   });
 
-  test("reports a recent draft that already has the post's slug, without a model call", async () => {
-    listed([draft("C1", "K1", { slug: POST.slug, contentMarkdown: "Claimed." }), draft("C2", "K2")]);
+  test("reports the piece that holds the post's slug, by the ownership lookup, without listing or a model call", async () => {
+    findContentBySlug.mockResolvedValue({ contentId: "C1", slug: POST.slug, campaignId: "K1" });
     await expect(findCampaignDraftFor(TENANT, POST)).resolves.toEqual({ existing: expect.objectContaining({ contentId: "C1" }) });
+    expect(findContentBySlug).toHaveBeenCalledWith(TENANT, POST.slug);
+    expect(listContentByTenant).not.toHaveBeenCalled();
     expect(pickCampaignDraft).not.toHaveBeenCalled();
   });
 
-  // The index still shows C1 as an open placeholder, but a parallel run of
-  // this post claimed it a moment ago. The table is the authority.
-  test("when the index lags a claim by the same post, reports the claimed record", async () => {
+  // Draft A was renamed away from the post's slug, but the index still lists
+  // it under the old one. Ownership says nobody holds the slug, so A must not
+  // come back as the post's record.
+  test("an old slug still present in the index after a rename is not reported as existing", async () => {
+    listed([draft("A", undefined, { slug: POST.slug, contentMarkdown: "Someone else's draft." })]);
+    table.set("A", draft("A", undefined, { slug: "new-post", contentMarkdown: "Someone else's draft." }));
+    await expect(findCampaignDraftFor(TENANT, POST)).resolves.toBeNull();
+  });
+
+  test("a listed draft that carries the post's slug never overrides the ownership lookup", async () => {
+    // Two older pieces share the slug; ownership names OWNER, the index lists OTHER.
+    listed([draft("OTHER", "K1", { slug: POST.slug })]);
+    findContentBySlug.mockResolvedValue({ contentId: "OWNER", slug: POST.slug });
+    await expect(findCampaignDraftFor(TENANT, POST)).resolves.toEqual({ existing: expect.objectContaining({ contentId: "OWNER" }) });
+  });
+
+  test("when the index lags a claim by the same post, the claimed draft is not offered again", async () => {
     listed([draft("C1", "K1"), draft("C2", "K2")]);
-    table.set("C1", draft("C1", "K1", { slug: POST.slug, contentMarkdown: "Claimed." }));
-    await expect(findCampaignDraftFor(TENANT, POST)).resolves.toEqual({ existing: expect.objectContaining({ contentId: "C1", slug: POST.slug }) });
-    expect(pickCampaignDraft).not.toHaveBeenCalled();
+    table.set("C1", draft("C1", "K1", { slug: "claimed-a-moment-ago", contentMarkdown: "Claimed." }));
+    pickCampaignDraft.mockResolvedValue({ contentId: null, reason: "None." });
+    await findCampaignDraftFor(TENANT, POST);
+    expect(pickCampaignDraft.mock.calls[0][0].candidates.map((c) => c.contentId)).toEqual(["C2"]);
   });
 
   test("when the index lags a claim by another post, the claimed draft is not offered", async () => {
