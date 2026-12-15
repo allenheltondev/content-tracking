@@ -33,3 +33,31 @@ export function reviewerIdentity(body) {
   const author = reviewText(body.author ?? "", 80, true).trim() || "Reviewer";
   return { email, author };
 }
+
+// True while a reviewer has written since the creator last opened or changed
+// the review. Both sides are review revisions, which the optimistic lock on
+// every write already orders. Clock times would tie within a millisecond and
+// can run backwards between Lambda environments.
+export function hasUnseenFeedback(row) {
+  return (row.reviewerRevision ?? 0) > (row.seenRevision ?? 0);
+}
+
+// The reviewer revision the creator's screen showed when it opened.
+export function validateSeen(body) {
+  const seen = body?.reviewerRevision;
+  if (!Number.isSafeInteger(seen) || seen < 1) {
+    throw new BadRequestError("reviewerRevision must be a positive integer.");
+  }
+  return seen;
+}
+
+export function formatReviewAttention(row) {
+  return {
+    campaign_id: row.campaignId,
+    content_id: row.contentId,
+    waiting: row.waiting ?? 0,
+    unseen: hasUnseenFeedback(row),
+    last_activity_at: row.reviewerActivityAt ?? null,
+    last_reviewer: row.lastReviewer ?? null,
+  };
+}

@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "ulid";
-import { loadReview, saveReview } from "../domain/draft-review.mjs";
-import { reviewerIdentity, reviewText, validateAction, validateSelection } from "../validation/draft-review.mjs";
+import { AcknowledgedMeanwhile, acknowledgeReview, loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
+import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSeen, validateSelection } from "../validation/draft-review.mjs";
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
+import { escapeHtml, sendEmail } from "./email.mjs";
 
 function versionOf(title, text) {
   return createHash("sha256").update(JSON.stringify([title, text])).digest("hex");
@@ -66,7 +67,34 @@ export async function readReview({ campaignId, owner, token }) {
         .map(identityForViewer),
     })),
     ...(owner && link && expires > Date.now() && { token: link, expires }),
+    ...(owner && { unseen: hasUnseenFeedback(state.row), reviewerRevision: state.row.reviewerRevision ?? 0 }),
   };
+}
+
+// Records who acted last and keeps the review in the creator's attention
+// list while it needs them: a thread is waiting on a reply, or a reviewer has
+// written since the creator last opened or changed the review.
+export function trackAttention({ row, tenantId, campaignId, contentId }, body, owner, now = new Date().toISOString()) {
+  if (owner) {
+    // The write is conditional on the revision the creator loaded, so they
+    // have seen every reviewer write so far.
+    if (row.reviewerRevision) row.seenRevision = row.reviewerRevision;
+  } else {
+    // The revision this write is saved as.
+    row.reviewerRevision = row.revision + 1;
+    row.reviewerActivityAt = now;
+    row.lastReviewer = { author: reviewerIdentity(body).author, action: body.action };
+  }
+  row.campaignId = campaignId;
+  row.contentId = contentId;
+  row.waiting = row.threads.filter(t => t.status === "open" && t.messages.at(-1)?.creator === false).length;
+  if (row.waiting || hasUnseenFeedback(row)) {
+    row.gsi1pk = reviewAttentionPartition(tenantId);
+    row.gsi1sk = `${row.reviewerActivityAt ?? now}#${campaignId}`;
+  } else {
+    delete row.gsi1pk;
+    delete row.gsi1sk;
+  }
 }
 
 export function applyFeedback(state, body, owner) {
@@ -154,16 +182,68 @@ export function applyFeedback(state, body, owner) {
   row.posts.find(p => p.id === draft.id).text = reviewText(next, 10000);
 }
 
-export async function changeReview({ campaignId, owner, token }, body) {
+const FEEDBACK_VERBS = {
+  comment: "left a comment",
+  suggest: "suggested an edit",
+  reply: "replied",
+  approve: "approved a draft",
+};
+
+// One email per round of feedback: it is sent when a reviewer writes to a
+// review the creator has seen everything on, and not again until the creator
+// opens the review.
+export function feedbackEmail({ row, campaignName, contentId }) {
+  const origin = process.env.CORS_ALLOWED_ORIGIN;
+  const campaign = campaignName || "your campaign";
+  const { author, action } = row.lastReviewer;
+  const summary = `${author} ${FEEDBACK_VERBS[action] ?? "left feedback"} on ${campaign}`;
+  const link = origin && origin !== "*"
+    ? `<p><a href="${escapeHtml(`${origin}/content/${contentId}?tab=review`)}">Open the review in Booked</a></p>`
+    : "";
+  return {
+    to: row.notifyEmail,
+    subject: summary,
+    html: `<p>${escapeHtml(summary)}.</p>${link}`
+      + "<p>You get one email per round of feedback. The next one is sent after you open the review.</p>",
+  };
+}
+
+// The creator opening the review acknowledges its feedback without touching
+// the revision. A write that loaded the row just before that would put a
+// stale acknowledgement back, so the save refuses it and the same request is
+// applied again here, on the row as it now stands. The caller never sees it,
+// and the email-round check then runs against the acknowledgement that
+// actually committed. A second loss is an ordinary conflict.
+export async function changeReview(access, body) {
+  try {
+    return await applyChange(access, body);
+  } catch (err) {
+    if (!(err instanceof AcknowledgedMeanwhile)) throw err;
+    return applyChange(access, body);
+  }
+}
+
+async function applyChange({ campaignId, owner, ownerEmail, token }, body) {
   const state = await loadReview(campaignId, owner, token);
+  // Opening the review marks its feedback as seen. That is its own small
+  // write outside the revision lock, so it cannot conflict with a reviewer
+  // who is composing feedback or with the creator's next click.
+  if (owner && body?.action === "seen") {
+    return acknowledgeReview(state, validateSeen(body), ownerEmail);
+  }
+  // The creator's sign-in email, remembered for feedback notifications.
+  if (owner && ownerEmail) state.row.notifyEmail = ownerEmail;
+  const hadUnseen = hasUnseenFeedback(state.row);
   const replacement = applyFeedback(state, body, owner);
   if (replacement !== undefined) state.content.contentMarkdown = replacement;
   const versions = new Map(drafts(state).map(d => [d.id, d.version]));
   state.row.approvals = (state.row.approvals ?? []).filter(a => versions.get(a.draftId) === a.version);
+  trackAttention(state, body, owner);
   // Leave space for decisions and revocation even when public feedback fills the quota.
   const limit = !owner ? 240000 : ["post", "reply"].includes(body.action) ? 300000 : 380000;
   if (Buffer.byteLength(JSON.stringify(state.row)) > limit) {
     throw new BadRequestError("Review storage is full. The creator can clear closed threads to free space.");
   }
   await saveReview(state, replacement);
+  if (!owner && !hadUnseen && state.row.notifyEmail) await sendEmail(feedbackEmail(state));
 }

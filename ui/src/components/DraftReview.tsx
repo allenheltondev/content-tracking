@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
@@ -37,6 +37,25 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
     staleTime: 0,
   });
   const review = query.data;
+  // Opening the review as its creator marks the reviewers' feedback as seen,
+  // which takes it off Home unless a thread still waits on a reply.
+  // This is its own small write that leaves the review's revision alone, so
+  // it cannot conflict with a reply or a reviewer's submission.
+  const unseenRevision = !token && review?.unseen ? review.reviewerRevision : undefined;
+  const markedSeen = useRef<number | undefined>(undefined);
+  // Each load of the review is a new chance to send it, so a failed attempt
+  // is retried on the next refresh.
+  const { refetch, dataUpdatedAt } = query;
+  useEffect(() => {
+    if (!unseenRevision || markedSeen.current === unseenRevision) return;
+    markedSeen.current = unseenRevision;
+    draftReviewApi(api, campaignId)
+      .change({ action: 'seen', reviewerRevision: unseenRevision })
+      .then(() => Promise.all([refetch(), client.invalidateQueries({ queryKey: ['draft-reviews'] })]))
+      // A failure leaves the feedback marked as new. Forget the attempt so
+      // the next load of the review tries again.
+      .catch(() => { markedSeen.current = undefined; });
+  }, [unseenRevision, dataUpdatedAt, api, campaignId, client, refetch]);
   if (query.isError) return <p role="alert">Review unavailable. Check the link or refresh the page.</p>;
   if (!review) return <p>Loading draft review…</p>;
   const send: Send = async (action, fields) => {
@@ -46,6 +65,8 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
       await reviewApi.change({ action, author, email, revision: review.revision, ...fields });
       await query.refetch();
       if (action === 'accept') await client.invalidateQueries({ queryKey: ['content', review.drafts[0].id] });
+      // A reply or a decision can take the review off Home's attention list.
+      if (!token) void client.invalidateQueries({ queryKey: ['draft-reviews'] });
       return true;
     } catch (err) {
       setError((err as Error).message);

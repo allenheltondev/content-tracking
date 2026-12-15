@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Campaign, ContentSummary, RevenueResponse } from '../api/types';
@@ -13,12 +13,14 @@ vi.mock('../auth/useApiFetch', async (orig) => ({
 }));
 vi.mock('../api/campaigns', () => ({ listAllCampaigns: vi.fn() }));
 vi.mock('../api/content', () => ({ listContent: vi.fn() }));
+vi.mock('../api/draftReview', () => ({ listReviewAttention: vi.fn() }));
 vi.mock('../api/revenue', () => ({ getRevenue: vi.fn() }));
 vi.mock('../api/vendors', () => ({ listAllVendors: vi.fn() }));
 vi.mock('../components/UploadBriefButton', () => ({ default: () => null }));
 
 const { listAllCampaigns } = await import('../api/campaigns');
 const { listContent } = await import('../api/content');
+const { listReviewAttention } = await import('../api/draftReview');
 const { getRevenue } = await import('../api/revenue');
 const { listAllVendors } = await import('../api/vendors');
 const { default: Home } = await import('./Home');
@@ -85,9 +87,75 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getRevenue).mockResolvedValue(revenue);
   vi.mocked(listAllVendors).mockResolvedValue({ vendors: [] });
+  vi.mocked(listReviewAttention).mockResolvedValue({ reviews: [] });
 });
 
 describe('Home', () => {
+  it('says so when reviewer feedback fails to load, and keeps the rest of Home working', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Overdue', { endDate: day(-2) })] });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    vi.mocked(listReviewAttention).mockRejectedValue(new Error('Service down'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter><Home /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await attentionPanel();
+    expect(await within(panel).findByText(/Could not load reviewer feedback: Service down/)).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: /Overdue/ })).toBeInTheDocument();
+    // The failure stays a failure, so React Query can retry it. No empty list is cached.
+    expect(client.getQueryState(['draft-reviews', 'attention'])?.status).toBe('error');
+
+    vi.mocked(listReviewAttention).mockResolvedValue({ reviews: [] });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(panel).queryByText(/Could not load reviewer feedback/)).not.toBeInTheDocument());
+  });
+
+  it('does not claim nothing is waiting when feedback failed to load', async () => {
+    // One campaign with nothing due, so the panel renders with no rows.
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Far off', { endDate: day(30) })] });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    vi.mocked(listReviewAttention).mockRejectedValue(new Error('Service down'));
+    renderHome();
+    const panel = await attentionPanel();
+    await within(panel).findByText(/Could not load reviewer feedback/);
+    expect(within(panel).queryByText('Nothing is due or waiting on you.')).not.toBeInTheDocument();
+  });
+
+  it('lists reviewer feedback that is waiting, and skips a review whose campaign moved on', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({
+      campaigns: [
+        campaign('Acme launch', { content_id: 'P1' }),
+        campaign('Approved one', { content_id: 'P2' }),
+        campaign('Relinked', { content_id: 'P9' }),
+      ],
+    });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    const base = { unseen: true, last_activity_at: '2026-01-02T00:00:00.000Z' };
+    vi.mocked(listReviewAttention).mockResolvedValue({
+      reviews: [
+        { ...base, campaign_id: 'Acme launch', content_id: 'P1', waiting: 2, last_reviewer: { author: 'Dana', action: 'comment' } },
+        { ...base, campaign_id: 'Approved one', content_id: 'P2', waiting: 0, last_reviewer: { author: 'Sam', action: 'approve' } },
+        { ...base, campaign_id: 'Relinked', content_id: 'P3', waiting: 1, last_reviewer: null },
+        { ...base, campaign_id: 'Gone', content_id: 'P4', waiting: 1, last_reviewer: null },
+      ],
+    });
+    renderHome();
+
+    const panel = await attentionPanel();
+    const waitingLink = await within(panel).findByRole('link', { name: /Acme launch/ });
+    expect(waitingLink).toHaveAttribute('href', '/content/P1?tab=review');
+    const waiting = waitingLink.closest('li') as HTMLElement;
+    expect(waiting).toHaveTextContent('2 threads are waiting for your reply');
+    expect(waiting).toHaveTextContent('Reply needed');
+    const approved = within(panel).getByRole('link', { name: /Approved one/ }).closest('li') as HTMLElement;
+    expect(approved).toHaveTextContent('Sam approved a draft');
+    expect(approved).toHaveTextContent('New feedback');
+    expect(within(panel).getAllByRole('link')).toHaveLength(2);
+  });
+
   it('lists overdue, due-soon, unpaid and soon-to-publish work, most urgent first', async () => {
     vi.mocked(listAllCampaigns).mockResolvedValue({
       campaigns: [

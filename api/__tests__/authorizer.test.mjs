@@ -116,6 +116,12 @@ describe("authorizer Cognito path", () => {
     expect(res.context).toEqual({ sub: "user-9", authSource: "cognito" });
   });
 
+  test("passes the sign-in email through for a dashboard token", async () => {
+    verifyMock.mockResolvedValue({ sub: "user-9", aud: "test-client", email: "me@example.org" });
+    const res = await handler({ authorizationToken: "not-a-jwt", methodArn: METHOD_ARN });
+    expect(res.context).toEqual({ sub: "user-9", authSource: "cognito", email: "me@example.org" });
+  });
+
   test("gives the dashboard client the whole API", async () => {
     verifyMock.mockResolvedValue({ sub: "user-9", aud: "test-client" });
 

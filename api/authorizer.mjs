@@ -79,7 +79,13 @@ async function authorizeCognitoToken(token, methodArn) {
     return allow({
       principalId: payload.sub,
       methodArn,
-      context: { sub: payload.sub, authSource: "cognito" },
+      // The sign-in email rides along so a route can remember where to send
+      // the creator's notifications. Context values must be strings.
+      context: {
+        sub: payload.sub,
+        authSource: "cognito",
+        ...(typeof payload.email === "string" && payload.email && { email: payload.email }),
+      },
     });
   }
   return allow({

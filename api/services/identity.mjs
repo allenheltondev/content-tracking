@@ -103,3 +103,10 @@ export function requireAgentTenantId(event) {
   }
   return auth.sub;
 }
+
+// The email the caller signed in to the dashboard with, or undefined for any
+// other kind of caller. Only ever the verified token's own claim.
+export function callerEmail(event) {
+  const auth = event?.requestContext?.authorizer ?? {};
+  return auth.authSource === "cognito" && typeof auth.email === "string" && auth.email ? auth.email : undefined;
+}

@@ -38,6 +38,16 @@ Parameters:
       TRUSTED_CLIENT_IDS variable is unset), because SAM reuses the previous
       value of a parameter that is left out, which would keep a removed
       client trusted.
+  EmailTenantId:
+    Type: String
+    Default: none
+    Description: |
+      newsletter-service tenant whose default sender Booked's notification
+      emails go out from, or "none" to send no email. Booked puts a
+      "Send Email v2" event on the default bus and newsletter-service sends
+      it (see api/services/email.mjs). The deploy workflows always pass this
+      explicitly ("none" when the EMAIL_TENANT_ID variable is unset), for the
+      same reason as TrustedClientIds.
   ExtensionTokenSigningKey:
     Type: String
     NoEcho: true
@@ -288,6 +298,10 @@ Globals:
         # events reach ProcessActivityFunction and the Cognito `sub` doubles as
         # the cross-app badge identity. See api/services/activity.mjs.
         BADGE_ACTIVITY_ENABLED: "true"
+        # Notification emails (reviewer feedback on a shared draft review)
+        # are sent by newsletter-service from this tenant's default sender.
+        # "none" turns them off. See api/services/email.mjs.
+        EMAIL_TENANT_ID: !Ref EmailTenantId
         # Read by api/services/extension-secret.mjs on both the API
         # Lambda (mint) and the authorizer Lambda (verify). Passed in
         # via the deploy workflow from the EXTENSION_TOKEN_SIGNING_KEY
@@ -694,7 +708,9 @@ Resources:
                 - !GetAtt BlogVoiceIndex.IndexArn
             # EventBridge: emit "Track Activity" gamification events to the
             # default bus, where rsc-core's ProcessActivityFunction consumes
-            # them. Scoped to the default bus only. See services/activity.mjs.
+            # them, and "Send Email v2" events that newsletter-service sends
+            # (services/email.mjs). Scoped to the default bus only. See
+            # services/activity.mjs.
             - Effect: Allow
               Action: events:PutEvents
               Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default"
