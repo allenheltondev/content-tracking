@@ -903,6 +903,37 @@ blog row exists — so cross-post, which reads the blog entity, works).
 
 - `200 OK` — [Content](#content-object) plus `content_backed` / `blog_backed`.
 
+#### Narration
+
+Content reads and list rows carry `narration`: where the post's narration
+stands, as the Audio Enhancer app last reported it. `null` when the post has
+none. It is read-only here. No API route writes it.
+
+```json
+{
+  "status": "published",
+  "track_id": "3f1c…",
+  "audio_url": "https://bucket.s3.amazonaws.com/audio/my_post.mp3",
+  "published_at": "2026-12-01T10:00:00.000Z",
+  "updated_at": "2026-12-01T10:00:00.000Z"
+}
+```
+
+- `status` is where the linked recording stands: `recorded`, `enhanced` or
+  `published`.
+- `track_id` is the recording in Audio Enhancer. `null` once the recording
+  that published the file has been unlinked.
+- `audio_url` and `published_at` describe the public file. They stay while a
+  newer recording is in progress, so `status` can be `recorded` with an
+  `audio_url` set.
+
+The state arrives as `Narration Updated` events (source `audio-enhancer`) on
+the default EventBridge bus, handled by `functions/narration-updated`. The
+event's `userId` is the Cognito `sub`, which is the tenant id here. An event
+older than the stored state is ignored, and an `unlinked` event only applies
+when it names the recording the post is linked to. Failed events land in the
+`content-tracking-narration-updated-dlq-<env>` queue.
+
 ### PATCH /content/{contentId}
 
 Update editable fields (`title`, `slug`, `type`, `source`, `status`,

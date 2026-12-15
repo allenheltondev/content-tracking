@@ -22,6 +22,7 @@ import {
   getCrosspostSettings,
 } from '../api/crosspostSettings';
 import { createVoiceSample } from '../api/voice';
+import ContentNarration from '../components/ContentNarration';
 import ContentSponsorship from '../components/ContentSponsorship';
 import KeyValueEditor, { type Pair } from '../components/KeyValueEditor';
 import type {
@@ -89,6 +90,9 @@ export default function ContentDetail(): ReactElement {
   const query = useQuery({
     queryKey: ['content', contentId],
     queryFn: () => getContent(apiFetch, contentId),
+    // Narration changes in another app, usually in another tab. Coming back
+    // to the tab that shows it picks up what happened there.
+    refetchOnWindowFocus: searchParams.get('tab') === 'distribute' ? 'always' : false,
   });
   const content = query.data ?? null;
   const loading = query.isPending;
@@ -209,7 +213,10 @@ export default function ContentDetail(): ReactElement {
             )}
 
             {activeTab === 'distribute' && (
-              <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
+              <>
+                <ContentNarration contentId={content.content_id} narration={content.narration ?? null} />
+                <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
+              </>
             )}
 
             {activeTab === 'results' && (

@@ -6,6 +6,7 @@ import { useApiFetch } from '../auth/useApiFetch';
 import { listAllCampaigns } from '../api/campaigns';
 import { getRevenue } from '../api/revenue';
 import { listContent } from '../api/content';
+import { postsMissingNarration } from '../lib/narration';
 import { listReviewAttention, type ReviewAttention } from '../api/draftReview';
 import type { Campaign, ContentSummary } from '../api/types';
 import PageHeader from '../components/PageHeader';
@@ -330,6 +331,21 @@ function buildAttention(
       tone: review.waiting > 0 ? 'warning' : 'neutral',
       // Alongside work due today: after anything overdue, before the week ahead.
       rank: 0,
+    });
+  }
+
+  for (const c of postsMissingNarration(content)) {
+    items.push({
+      key: `narration-${c.content_id}`,
+      to: `/content/${c.content_id}?tab=distribute`,
+      title: c.title,
+      detail: c.narration
+        ? `Published ${formatShortDate(c.publish_date as string)} · The recording is not published yet`
+        : `Published ${formatShortDate(c.publish_date as string)} · No narration recorded`,
+      pill: 'Narration',
+      tone: 'neutral',
+      // After the week's dated work: a reminder, not a deadline.
+      rank: SOON_DAYS + 2,
     });
   }
 

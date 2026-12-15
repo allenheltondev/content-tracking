@@ -161,6 +161,12 @@ deploy time; these are not secrets):
   Deleting the variable and redeploying revokes the access: the workflows
   pass `none` when it is unset.
 
+  Audio Enhancer also reports each post's narration back, as `Narration
+  Updated` events on the default EventBridge bus. That needs no setting, but
+  both stacks must be in the same account and region. The dashboard links to
+  the audio app at `audio.<BaseCustomDomain>`; set `VITE_AUDIO_APP_URL` in the
+  UI build to point elsewhere.
+
 - `EMAIL_TENANT_ID` (optional) - the newsletter-service tenant whose default
   sender Booked's notification emails go out from. Passed to SAM as
   `EmailTenantId`. Booked puts a `Send Email v2` event on the default bus and

@@ -1411,6 +1411,59 @@ Resources:
               Resource:
                 - !GetAtt ReviewOrchestratorDLQ.Arn
 
+  NarrationUpdatedDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "content-tracking-narration-updated-dlq-${Environment}"
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  # Keeps a post's narration state current. The Audio Enhancer app (its own
+  # stack, same account) puts a "Narration Updated" event on the default bus
+  # when a recording is linked to a post, enhanced, published or unlinked.
+  # This stores the latest state on the content item so the dashboard can show
+  # it without calling that app.
+  NarrationUpdatedFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        <<: *esbuild-properties
+        EntryPoints:
+          - index.mjs
+    Properties:
+      CodeUri: functions/narration-updated
+      Handler: index.handler
+      Events:
+        NarrationUpdated:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - audio-enhancer
+              detail-type:
+                - Narration Updated
+      # A write that loses a race with another update throws, so Lambda
+      # retries it. Events that still fail land in the DLQ for inspection.
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt NarrationUpdatedDLQ.Arn
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Version: 2012-10-17
+          Statement:
+            # Read the content item, then set or remove its narration.
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt ContentTrackingTable.Arn
+            - Effect: Allow
+              Action:
+                - sqs:SendMessage
+              Resource:
+                - !GetAtt NarrationUpdatedDLQ.Arn
+
   # Response-streaming endpoint for live "typing" of composed posts and blog
   # answers. API Gateway (REST) can't stream, so this is a Lambda Function URL
   # with InvokeMode RESPONSE_STREAM. AuthType is NONE because Function URLs
