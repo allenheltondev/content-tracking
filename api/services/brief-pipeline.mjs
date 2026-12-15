@@ -1,5 +1,6 @@
 import { BadRequestError, NotFoundError } from "./errors.mjs";
 import { ulid } from "ulid";
+import { startCampaignContent } from "./campaign-content.mjs";
 import { logger } from "./logger.mjs";
 import { reviewDraft, summarizeBrief } from "./bedrock/brief.mjs";
 import { fetchGoogleDocText } from "./google-docs.mjs";
@@ -149,7 +150,7 @@ export async function createCampaignFromBrief({ tenantId, uploadId, sourceType, 
     });
   }
 
-  return campaign;
+  return startCampaignContent(tenantId, campaign);
 }
 
 // Reviews the campaign's working draft against its brief: pulls the

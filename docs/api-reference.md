@@ -128,6 +128,13 @@ key leaks, delete it here and mint a new one.
 
 Create a campaign.
 
+A draft piece of content is created with the campaign and linked to it: a
+blog post named after the campaign, or a video when `deliverable_type` is
+`youtube`. It has no body. The response's `content_id` names it. If the
+piece can't be created the campaign is still returned, with `content_id`
+null. `POST /campaigns/from-brief` and the MCP `create_campaign` tool do
+the same.
+
 **Authentication:** Cognito.
 
 **Request body:**

@@ -72,6 +72,8 @@ export default function VendorDetail(): ReactElement {
     try {
       const created = await createCampaign(apiFetch, payload);
       void queryClient.invalidateQueries({ queryKey: ['vendor', vendorId, 'campaigns'] });
+      // A new campaign comes with a draft piece of content.
+      void queryClient.invalidateQueries({ queryKey: ['content'] });
       navigate(`/campaigns/${created.campaign_id}?tab=brief`);
     } catch (err) {
       setCreateCampaignError(err instanceof ApiError ? err.message : (err as Error).message);

@@ -49,6 +49,18 @@ function validateSlug(value) {
   return value;
 }
 
+// A slug for a piece created from a title rather than from a request. Empty
+// when the title has no letters or digits, so the caller can fall back.
+export function slugFromTitle(title) {
+  return String(title ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, SLUG_MAX)
+    .replace(/-+$/, "");
+}
+
 function validateContentMarkdown(value) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new BadRequestError("content_markdown must be a non-empty string");

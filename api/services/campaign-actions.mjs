@@ -12,6 +12,7 @@ import {
   validatePayoutPayload,
 } from "../validation/payout.mjs";
 import { trackActivity } from "./activity.mjs";
+import { startCampaignContent } from "./campaign-content.mjs";
 import { BadRequestError } from "./errors.mjs";
 
 // Tenant-scoped campaign mutations shared by the REST routes and the MCP
@@ -23,7 +24,8 @@ import { BadRequestError } from "./errors.mjs";
 // vendor's partition and surfaces in its /vendors/:id/campaigns list, so the
 // vendor must be the caller's before we accept it (404s a missing or foreign
 // vendor). The "Deal Maker" activity is keyed per campaign so a retried
-// request can't double-count.
+// request can't double-count. Every new campaign gets a draft piece of
+// content to hold the work (see startCampaignContent).
 export async function createTenantCampaign(tenantId, fields) {
   if (fields.vendorId) {
     await assertVendorOwned(fields.vendorId, tenantId);
@@ -32,7 +34,7 @@ export async function createTenantCampaign(tenantId, fields) {
   await trackActivity(tenantId, "campaign.created", {
     id: `campaign.created#${tenantId}#${item.campaignId}`,
   });
-  return item;
+  return startCampaignContent(tenantId, item);
 }
 
 // Moves a campaign along its lifecycle (CAMPAIGN_STATUS_TRANSITIONS).
