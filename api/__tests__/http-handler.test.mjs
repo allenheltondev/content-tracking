@@ -1,5 +1,6 @@
 import { Router } from "@aws-lambda-powertools/event-handler/http";
 import {
+  requestLogPath,
   createHttpRouterHandler,
   emptyResponse,
   jsonResponse,
@@ -25,6 +26,11 @@ function apiGatewayEvent({ httpMethod = "DELETE", path = "/things/abc" } = {}) {
 }
 
 describe("services/http-handler", () => {
+  test("redacts review credentials from log paths", () => {
+    expect(requestLogPath({ path: "/public/reviews/C/secret" })).toBe("/public/reviews/C/[redacted]");
+    expect(requestLogPath({ path: "/campaigns/C/review" })).toBe("/campaigns/C/review");
+  });
+
   describe("emptyResponse", () => {
     // Regression: 204/205/304 are Fetch "null body" statuses. The
     // Powertools Router builds `new Response(body, { status })` from the

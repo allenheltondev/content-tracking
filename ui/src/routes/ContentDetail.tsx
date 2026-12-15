@@ -1,3 +1,4 @@
+import DraftReview from "../components/DraftReview";
 import type { FormEvent, ReactElement } from 'react';
 import { useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -172,6 +173,7 @@ export default function ContentDetail(): ReactElement {
             />
 
             <ContentSponsorship content={content} onChanged={applyContent} />
+            {content.campaign_id && <DraftReview campaignId={content.campaign_id} />}
 
             <nav className="border-b border-border flex gap-1 overflow-x-auto" aria-label="Content sections">
               {tabs.map((tab) => (

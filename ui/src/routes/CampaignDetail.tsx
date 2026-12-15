@@ -1,3 +1,4 @@
+import DraftReview from "../components/DraftReview";
 import type { ReactElement } from 'react';
 import { useCallback, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -702,17 +703,20 @@ export default function CampaignDetail(): ReactElement {
       )}
 
       {activeTab === 'draft' && (
-        <CampaignDraftTab
-          apiFetch={apiFetch}
-          campaign={campaign}
-          brief={bundle.brief}
-          draft={bundle.draft}
-          onDraftChange={(draft) => {
-            queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) =>
-              prev ? { ...prev, draft } : prev,
-            );
-          }}
-        />
+        <>
+          {campaign.content_id && <DraftReview campaignId={campaign.campaign_id} />}
+          <CampaignDraftTab
+            apiFetch={apiFetch}
+            campaign={campaign}
+            brief={bundle.brief}
+            draft={bundle.draft}
+            onDraftChange={(draft) => {
+              queryClient.setQueryData<CampaignDetailResponse>(['campaign', campaignId], (prev) =>
+                prev ? { ...prev, draft } : prev,
+              );
+            }}
+          />
+        </>
       )}
 
       <InstallExtensionModal

@@ -32,9 +32,9 @@ export function useApiFetch(): ApiFetch {
 
   return useCallback(
     async <T,>(path: string, options: RequestOptions = {}): Promise<T> => {
-      let token: string;
+      let token: string | undefined;
       try {
-        token = await getAccessToken();
+        if (!path.startsWith("/public/reviews/")) token = await getAccessToken();
       } catch (err) {
         throw new ApiError(401, (err as Error).message, null);
       }
@@ -50,7 +50,7 @@ export function useApiFetch(): ApiFetch {
 
       const method = options.method ?? 'GET';
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
         // POST is the only non-idempotent method exposed by the API.
         // Attach a per-call key so safe client-side retries dedupe

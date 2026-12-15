@@ -1,4 +1,5 @@
 import { createBrowserRouter, Navigate, redirect } from 'react-router-dom';
+import { SharedReview } from "./components/DraftReview";
 import App from './App';
 import ProtectedRoute from './auth/ProtectedRoute';
 import Home from './routes/Home';
@@ -25,6 +26,7 @@ import Settings from './routes/Settings';
 import RouteError, { NotFound } from './routes/RouteError';
 
 export const router = createBrowserRouter([
+  { path: "/review/:campaignId/:token", element: <SharedReview /> },
   {
     path: '/signin',
     element: <SignIn />,
