@@ -4,6 +4,7 @@ import { loadReview, reviewAttentionPartition, saveReview } from "../domain/draf
 import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSelection } from "../validation/draft-review.mjs";
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
+import { escapeHtml, sendEmail } from "./email.mjs";
 
 function versionOf(title, text) {
   return createHash("sha256").update(JSON.stringify([title, text])).digest("hex");
@@ -179,8 +180,37 @@ export function applyFeedback(state, body, owner) {
   row.posts.find(p => p.id === draft.id).text = reviewText(next, 10000);
 }
 
-export async function changeReview({ campaignId, owner, token }, body) {
+const FEEDBACK_VERBS = {
+  comment: "left a comment",
+  suggest: "suggested an edit",
+  reply: "replied",
+  approve: "approved a draft",
+};
+
+// One email per round of feedback: it is sent when a reviewer writes to a
+// review the creator has seen everything on, and not again until the creator
+// opens the review.
+export function feedbackEmail({ row, campaignName, contentId }) {
+  const origin = process.env.CORS_ALLOWED_ORIGIN;
+  const campaign = campaignName || "your campaign";
+  const { author, action } = row.lastReviewer;
+  const summary = `${author} ${FEEDBACK_VERBS[action] ?? "left feedback"} on ${campaign}`;
+  const link = origin && origin !== "*"
+    ? `<p><a href="${escapeHtml(`${origin}/content/${contentId}?tab=review`)}">Open the review in Booked</a></p>`
+    : "";
+  return {
+    to: row.notifyEmail,
+    subject: summary,
+    html: `<p>${escapeHtml(summary)}.</p>${link}`
+      + "<p>You get one email per round of feedback. The next one is sent after you open the review.</p>",
+  };
+}
+
+export async function changeReview({ campaignId, owner, ownerEmail, token }, body) {
   const state = await loadReview(campaignId, owner, token);
+  // The creator's sign-in email, remembered for feedback notifications.
+  if (owner && ownerEmail) state.row.notifyEmail = ownerEmail;
+  const hadUnseen = hasUnseenFeedback(state.row);
   const replacement = applyFeedback(state, body, owner);
   if (replacement !== undefined) state.content.contentMarkdown = replacement;
   const versions = new Map(drafts(state).map(d => [d.id, d.version]));
@@ -192,4 +222,5 @@ export async function changeReview({ campaignId, owner, token }, body) {
     throw new BadRequestError("Review storage is full. The creator can clear closed threads to free space.");
   }
   await saveReview(state, replacement);
+  if (!owner && !hadUnseen && state.row.notifyEmail) await sendEmail(feedbackEmail(state));
 }

@@ -246,3 +246,78 @@ test("lists the reviews that need the creator, newest first, with a cursor", asy
   }]);
   expect(typeof body.nextStartKey).toBe("string");
 });
+
+describe("feedback email", () => {
+  let events;
+  beforeAll(async () => {
+    const { EventBridgeClient } = await import("@aws-sdk/client-eventbridge");
+    events = jest.spyOn(EventBridgeClient.prototype, "send");
+  });
+  beforeEach(() => {
+    process.env.EMAIL_TENANT_ID = "rsc";
+    process.env.CORS_ALLOWED_ORIGIN = "https://booked.example";
+    events.mockReset().mockResolvedValue({ FailedEntryCount: 0 });
+    row.notifyEmail = "creator@example.org";
+  });
+  afterAll(() => {
+    delete process.env.EMAIL_TENANT_ID;
+    delete process.env.CORS_ALLOWED_ORIGIN;
+  });
+  const sent = () => events.mock.calls.map(([cmd]) => ({ ...cmd.input.Entries[0], Detail: JSON.parse(cmd.input.Entries[0].Detail) }));
+
+  test("the first feedback of a round emails the creator, and later feedback does not", async () => {
+    await feedback("comment");
+    await feedback("comment");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({
+      Source: "newsletter-service", DetailType: "Send Email v2", EventBusName: "default",
+      Detail: { tenantId: "rsc", to: { email: "creator@example.org" }, subject: "Sam left a comment on your campaign" },
+    });
+    expect(sent()[0].Detail.html).toContain('href="https://booked.example/content/P?tab=review"');
+  });
+
+  test("a new round starts once the creator has opened the review", async () => {
+    await feedback("comment");
+    await changeReview(owner, { action: "seen", revision: 2 });
+    await feedback("approve");
+    expect(sent().map(e => e.Detail.subject)).toEqual([
+      "Sam left a comment on your campaign", "Sam approved a draft on your campaign",
+    ]);
+  });
+
+  test("the creator's sign-in email is remembered from their own writes and never returned", async () => {
+    delete row.notifyEmail;
+    await changeReview({ ...owner, ownerEmail: "me@example.org" }, { action: "share", revision: 1 });
+    expect(row.notifyEmail).toBe("me@example.org");
+    expect(JSON.stringify(await readReview(owner))).not.toContain("me@example.org");
+    expect(JSON.stringify(await readReview({ campaignId: "C", token: row.token }))).not.toContain("me@example.org");
+  });
+
+  test("reviewer names are escaped in the email body", async () => {
+    const { drafts, revision } = await readReview(guest);
+    await changeReview(guest, {
+      revision, action: "approve", version: drafts[0].version, draftId: drafts[0].id,
+      author: "<b>Sam</b>", email: "sam@example.org",
+    });
+    expect(sent()[0].Detail.html).toContain("&lt;b&gt;Sam&lt;/b&gt; approved a draft");
+    expect(sent()[0].Detail.html).not.toContain("<b>Sam</b>");
+  });
+
+  test("sends nothing without an address, when email is off, or for the creator's own writes", async () => {
+    delete row.notifyEmail;
+    await feedback("comment");
+    row.notifyEmail = "creator@example.org";
+    row.ownerSeenAt = "9999";
+    process.env.EMAIL_TENANT_ID = "none";
+    await feedback("comment");
+    process.env.EMAIL_TENANT_ID = "rsc";
+    await changeReview(owner, { action: "seen", revision: 3 });
+    expect(sent()).toHaveLength(0);
+  });
+
+  test("a failed email does not fail the reviewer's request", async () => {
+    events.mockRejectedValue(new Error("bus down"));
+    await expect(feedback("comment")).resolves.toBeDefined();
+    expect(row.threads).toHaveLength(1);
+  });
+});

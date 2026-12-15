@@ -54,7 +54,7 @@ export async function loadReview(campaignId, owner, token) {
     delete row.token;
     delete row.expires;
   }
-  return { row, content, tenantId, campaignId, contentId };
+  return { row, content, tenantId, campaignId, contentId, campaignName: campaign.name };
 }
 
 export async function saveReview({ row, tenantId, campaignId, contentId, content }, replacement) {

@@ -1976,6 +1976,14 @@ threads whose last message is a reviewer's) or `unseen` is true. It accepts
 `limit` (1 to 100, default 50) and `startKey`. A review written before this
 endpoint existed appears after its next change.
 
+When the stack's `EmailTenantId` parameter names a newsletter-service tenant,
+the creator is also emailed. The address is the email they signed in to the
+dashboard with, remembered from their own writes to the review (creating the
+link is one). One email goes out per round of feedback: on the first reviewer
+write after the creator has seen everything, and not again until they open
+the review. The email is sent by newsletter-service from that tenant's default
+sender, through a `Send Email v2` event on the default bus.
+
 - `share` creates a new 30-day link and replaces any previous token.
   `revoke` disables the current link. Share the dashboard URL
   `/review/{campaignId}#{token}`. Anyone with it can read all feedback

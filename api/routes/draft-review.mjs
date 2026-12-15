@@ -1,4 +1,4 @@
-import { requireTenantId } from "../services/identity.mjs";
+import { callerEmail, requireTenantId } from "../services/identity.mjs";
 import { requireCampaignId } from "../validation/common.mjs";
 import { jsonResponse, emptyResponse, parseBody } from "../services/http-handler.mjs";
 import { readReview, changeReview } from "../services/draft-review.mjs";
@@ -11,7 +11,7 @@ export function registerDraftReviewRoutes(app) {
     const path = shared ? "/public/reviews/:campaignId" : "/campaigns/:campaignId/review";
     const access = ({ event, params }) => ({
       campaignId: requireCampaignId(params.campaignId),
-      ...(shared ? { token: Object.entries(event.headers ?? {}).find(([key]) => key.toLowerCase() === "x-review-token")?.[1] } : { owner: requireTenantId(event) }),
+      ...(shared ? { token: Object.entries(event.headers ?? {}).find(([key]) => key.toLowerCase() === "x-review-token")?.[1] } : { owner: requireTenantId(event), ownerEmail: callerEmail(event) }),
     });
     app.get(path, async ctx => {
       const response = jsonResponse(200, await readReview(access(ctx)));

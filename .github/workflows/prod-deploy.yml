@@ -84,6 +84,7 @@ jobs:
           # when unset: SAM reuses the previous value of an omitted parameter,
           # so leaving it out would keep a removed client trusted.
           TRUSTED_CLIENT_IDS: ${{ vars.TRUSTED_CLIENT_IDS }}
+          EMAIL_TENANT_ID: ${{ vars.EMAIL_TENANT_ID }}
         run: |
           sam deploy \
             --config-env prod \
@@ -94,6 +95,7 @@ jobs:
               "NewsletterMintApiKey=${{ secrets.NEWSLETTER_MINT_API_KEY }}" \
               "UserPoolId=${{ vars.USER_POOL_ID }}" \
               "TrustedClientIds=${TRUSTED_CLIENT_IDS:-none}" \
+              "EmailTenantId=${EMAIL_TENANT_ID:-none}" \
               "ExtensionTokenSigningKey=${{ secrets.EXTENSION_TOKEN_SIGNING_KEY }}" \
               "VendorReportsSigningPublicKey='${VR_PUBKEY}'" \
               "VendorReportsSigningPrivateKey='${VR_PRIVKEY}'" \

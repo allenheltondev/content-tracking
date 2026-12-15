@@ -161,6 +161,13 @@ deploy time; these are not secrets):
   Deleting the variable and redeploying revokes the access: the workflows
   pass `none` when it is unset.
 
+- `EMAIL_TENANT_ID` (optional) - the newsletter-service tenant whose default
+  sender Booked's notification emails go out from. Passed to SAM as
+  `EmailTenantId`. Booked puts a `Send Email v2` event on the default bus and
+  newsletter-service sends it, so that stack must be deployed in the same
+  account and the tenant must have a verified default sender. The workflows
+  pass `none` when the variable is unset, and no email is sent.
+
 The Cognito user pool ARN itself is always read from
 `/readysetcloud/auth/user-pool-arn`.
 
