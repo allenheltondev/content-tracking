@@ -39,18 +39,23 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
   const review = query.data;
   // Opening the review as its creator marks the reviewers' feedback as seen,
   // which takes it off Home unless a thread still waits on a reply.
-  const unseenRevision = !token && review?.unseen ? review.revision : undefined;
+  // This is its own small write that leaves the review's revision alone, so
+  // it cannot conflict with a reply or a reviewer's submission.
+  const unseenRevision = !token && review?.unseen ? review.reviewerRevision : undefined;
   const markedSeen = useRef<number | undefined>(undefined);
-  const { refetch } = query;
+  // Each load of the review is a new chance to send it, so a failed attempt
+  // is retried on the next refresh.
+  const { refetch, dataUpdatedAt } = query;
   useEffect(() => {
-    if (unseenRevision === undefined || markedSeen.current === unseenRevision) return;
+    if (!unseenRevision || markedSeen.current === unseenRevision) return;
     markedSeen.current = unseenRevision;
     draftReviewApi(api, campaignId)
-      .change({ action: 'seen', revision: unseenRevision })
+      .change({ action: 'seen', reviewerRevision: unseenRevision })
       .then(() => Promise.all([refetch(), client.invalidateQueries({ queryKey: ['draft-reviews'] })]))
-      // Best-effort: the feedback stays marked as new until the next visit.
-      .catch(() => undefined);
-  }, [unseenRevision, api, campaignId, client, refetch]);
+      // A failure leaves the feedback marked as new. Forget the attempt so
+      // the next load of the review tries again.
+      .catch(() => { markedSeen.current = undefined; });
+  }, [unseenRevision, dataUpdatedAt, api, campaignId, client, refetch]);
   if (query.isError) return <p role="alert">Review unavailable. Check the link or refresh the page.</p>;
   if (!review) return <p>Loading draft review…</p>;
   const send: Send = async (action, fields) => {

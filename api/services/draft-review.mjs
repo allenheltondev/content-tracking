@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "ulid";
-import { loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
-import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSelection } from "../validation/draft-review.mjs";
+import { acknowledgeReview, loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
+import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSeen, validateSelection } from "../validation/draft-review.mjs";
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
 import { escapeHtml, sendEmail } from "./email.mjs";
@@ -67,7 +67,7 @@ export async function readReview({ campaignId, owner, token }) {
         .map(identityForViewer),
     })),
     ...(owner && link && expires > Date.now() && { token: link, expires }),
-    ...(owner && { unseen: hasUnseenFeedback(state.row) }),
+    ...(owner && { unseen: hasUnseenFeedback(state.row), reviewerRevision: state.row.reviewerRevision ?? 0 }),
   };
 }
 
@@ -76,8 +76,12 @@ export async function readReview({ campaignId, owner, token }) {
 // written since the creator last opened or changed the review.
 export function trackAttention({ row, tenantId, campaignId, contentId }, body, owner, now = new Date().toISOString()) {
   if (owner) {
-    row.ownerSeenAt = now;
+    // The write is conditional on the revision the creator loaded, so they
+    // have seen every reviewer write so far.
+    if (row.reviewerRevision) row.seenRevision = row.reviewerRevision;
   } else {
+    // The revision this write is saved as.
+    row.reviewerRevision = row.revision + 1;
     row.reviewerActivityAt = now;
     row.lastReviewer = { author: reviewerIdentity(body).author, action: body.action };
   }
@@ -97,8 +101,6 @@ export function applyFeedback(state, body, owner) {
   const { row } = state;
   validateAction(body, owner, row.revision);
   const { action } = body;
-  // Opening the review is enough to mark its feedback as seen.
-  if (action === "seen") return;
   if (action === "share") {
     row.linkEpoch = state.content.reviewEpoch ?? null;
     row.token = randomBytes(24).toString("hex");
@@ -208,6 +210,12 @@ export function feedbackEmail({ row, campaignName, contentId }) {
 
 export async function changeReview({ campaignId, owner, ownerEmail, token }, body) {
   const state = await loadReview(campaignId, owner, token);
+  // Opening the review marks its feedback as seen. That is its own small
+  // write outside the revision lock, so it cannot conflict with a reviewer
+  // who is composing feedback or with the creator's next click.
+  if (owner && body?.action === "seen") {
+    return acknowledgeReview(state, validateSeen(body), ownerEmail);
+  }
   // The creator's sign-in email, remembered for feedback notifications.
   if (owner && ownerEmail) state.row.notifyEmail = ownerEmail;
   const hadUnseen = hasUnseenFeedback(state.row);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Campaign, ContentSummary, RevenueResponse } from '../api/types';
@@ -91,6 +91,39 @@ beforeEach(() => {
 });
 
 describe('Home', () => {
+  it('says so when reviewer feedback fails to load, and keeps the rest of Home working', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Overdue', { endDate: day(-2) })] });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    vi.mocked(listReviewAttention).mockRejectedValue(new Error('Service down'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter><Home /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await attentionPanel();
+    expect(await within(panel).findByText(/Could not load reviewer feedback: Service down/)).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: /Overdue/ })).toBeInTheDocument();
+    // The failure stays a failure, so React Query can retry it. No empty list is cached.
+    expect(client.getQueryState(['draft-reviews', 'attention'])?.status).toBe('error');
+
+    vi.mocked(listReviewAttention).mockResolvedValue({ reviews: [] });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(panel).queryByText(/Could not load reviewer feedback/)).not.toBeInTheDocument());
+  });
+
+  it('does not claim nothing is waiting when feedback failed to load', async () => {
+    // One campaign with nothing due, so the panel renders with no rows.
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Far off', { endDate: day(30) })] });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    vi.mocked(listReviewAttention).mockRejectedValue(new Error('Service down'));
+    renderHome();
+    const panel = await attentionPanel();
+    await within(panel).findByText(/Could not load reviewer feedback/);
+    expect(within(panel).queryByText('Nothing is due or waiting on you.')).not.toBeInTheDocument();
+  });
+
   it('lists reviewer feedback that is waiting, and skips a review whose campaign moved on', async () => {
     vi.mocked(listAllCampaigns).mockResolvedValue({
       campaigns: [

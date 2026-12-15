@@ -9,7 +9,7 @@ export function reviewText(value, max = 4000, allowEmpty = false) {
 
 export function validateAction(body, owner, revision) {
   const actions = owner
-    ? ["seen", "share", "revoke", "clearClosed", "deletePost", "post", "reply", "resolve", "accept", "reject"]
+    ? ["share", "revoke", "clearClosed", "deletePost", "post", "reply", "resolve", "accept", "reject"]
     : ["comment", "suggest", "reply", "approve"];
   if (!actions.includes(body?.action)) throw new BadRequestError("Invalid review action.");
   if (body.revision !== revision) throw new ConflictError("Feedback changed. Refresh and try again.");
@@ -35,9 +35,20 @@ export function reviewerIdentity(body) {
 }
 
 // True while a reviewer has written since the creator last opened or changed
-// the review.
+// the review. Both sides are review revisions, which the optimistic lock on
+// every write already orders. Clock times would tie within a millisecond and
+// can run backwards between Lambda environments.
 export function hasUnseenFeedback(row) {
-  return (row.reviewerActivityAt ?? "") > (row.ownerSeenAt ?? "");
+  return (row.reviewerRevision ?? 0) > (row.seenRevision ?? 0);
+}
+
+// The reviewer revision the creator's screen showed when it opened.
+export function validateSeen(body) {
+  const seen = body?.reviewerRevision;
+  if (!Number.isSafeInteger(seen) || seen < 1) {
+    throw new BadRequestError("reviewerRevision must be a positive integer.");
+  }
+  return seen;
 }
 
 export function formatReviewAttention(row) {

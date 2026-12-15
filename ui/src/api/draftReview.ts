@@ -1,4 +1,5 @@
 import type { ApiFetch } from '../auth/useApiFetch';
+import { fetchAllPages } from './pagination';
 
 export interface Draft {
   id: string;
@@ -26,8 +27,10 @@ export interface Review {
   threads: Thread[];
   token?: string;
   expires?: number;
-  // Owner only: a reviewer has written since the creator last opened it.
+  // Owner only: a reviewer has written since the creator last opened it,
+  // and the revision of the latest reviewer write.
   unseen?: boolean;
+  reviewerRevision?: number;
 }
 
 // A review with feedback the creator has not dealt with yet.
@@ -41,8 +44,21 @@ export interface ReviewAttention {
   last_reviewer: { author: string; action: string } | null;
 }
 
-export function listReviewAttention(api: ApiFetch): Promise<{ reviews: ReviewAttention[] }> {
-  return api<{ reviews: ReviewAttention[] }>('/reviews/attention');
+// The endpoint's largest page.
+const ATTENTION_PAGE_SIZE = 100;
+
+interface ReviewAttentionPage {
+  reviews: ReviewAttention[];
+  nextStartKey: string | null;
+}
+
+// Every review that needs the creator. All pages are walked: a page can end
+// early when the reviews on it are large, and a stale review that the caller
+// filters out can sit ahead of a live one.
+export async function listReviewAttention(api: ApiFetch): Promise<{ reviews: ReviewAttention[] }> {
+  const pages = await fetchAllPages((startKey) =>
+    api<ReviewAttentionPage>('/reviews/attention', { query: { limit: ATTENTION_PAGE_SIZE, startKey } }));
+  return { reviews: pages.flatMap((p) => p.reviews) };
 }
 
 export function draftReviewApi(api: ApiFetch, campaignId: string, token?: string) {

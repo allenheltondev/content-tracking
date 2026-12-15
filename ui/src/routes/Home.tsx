@@ -63,10 +63,11 @@ export default function Home(): ReactElement {
     queryFn: () => getRevenue(apiFetch, { year: CURRENT_YEAR, grouping: 'month' }),
   });
 
-  // Best-effort, like content: Home still works when reviews fail to load.
+  // A failure here is shown in the panel, not swallowed: an empty list would
+  // read as "no feedback". The rest of Home does not depend on it.
   const reviewsQuery = useQuery({
     queryKey: ['draft-reviews', 'attention'],
-    queryFn: () => listReviewAttention(apiFetch).catch(() => ({ reviews: [] as ReviewAttention[] })),
+    queryFn: () => listReviewAttention(apiFetch),
   });
 
   const content = contentQuery.data?.content;
@@ -159,8 +160,16 @@ export default function Home(): ReactElement {
       />
 
       <Panel title="Needs attention">
+        {reviewsQuery.isError && (
+          <p className="form-error py-2">
+            Could not load reviewer feedback: {(reviewsQuery.error as Error).message}{' '}
+            <button type="button" className="btn-link" onClick={() => void reviewsQuery.refetch()}>
+              Retry
+            </button>
+          </p>
+        )}
         {attention.length === 0 ? (
-          <EmptyRow message="Nothing is due or waiting on you." />
+          !reviewsQuery.isError && <EmptyRow message="Nothing is due or waiting on you." />
         ) : (
           <ul className="divide-y divide-border">
             {attention.map((item) => (

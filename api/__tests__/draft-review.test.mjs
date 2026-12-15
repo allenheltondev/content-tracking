@@ -19,6 +19,21 @@ beforeEach(() => {
       if (update) content.contentMarkdown = update.ExpressionAttributeValues[":body"];
       return {};
     }
+    if (input.UpdateExpression) {
+      // The acknowledge write: its two conditional forms, as DynamoDB applies them.
+      const values = input.ExpressionAttributeValues;
+      const seen = values[":seen"];
+      const clears = input.UpdateExpression.includes("REMOVE");
+      const newer = row.seenRevision === undefined || row.seenRevision < seen;
+      const met = clears
+        ? row.reviewerRevision === seen && row.waiting === 0 && newer
+        : row.reviewerRevision >= seen && newer;
+      if (!met) throw Object.assign(new Error("condition"), { name: "ConditionalCheckFailedException" });
+      row.seenRevision = seen;
+      if (values[":email"]) row.notifyEmail = values[":email"];
+      if (clears) { delete row.gsi1pk; delete row.gsi1sk; }
+      return {};
+    }
     const key = input.Key.sk;
     const item = key === "METADATA" ? { tenantId: "T", contentId: "P" }
       : key === "CONTENT#P#DRAFTREVIEW#C" ? row : content;
@@ -179,26 +194,29 @@ test("public routes accept a case-insensitive token header only", async () => {
   }
 });
 
+const seen = (extra = {}) => changeReview({ ...owner, ...extra }, { action: "seen", reviewerRevision: row.reviewerRevision });
+
 describe("attention tracking", () => {
   test("a reviewer's comment puts the review in the creator's attention list", async () => {
     await feedback("comment");
     expect(row).toMatchObject({
-      waiting: 1, campaignId: "C", contentId: "P",
+      waiting: 1, campaignId: "C", contentId: "P", reviewerRevision: 2,
       gsi1pk: "TENANT#T#REVIEWATTENTION",
       lastReviewer: { author: "Sam", action: "comment" },
     });
     expect(row.gsi1sk).toBe(`${row.reviewerActivityAt}#C`);
-    expect(await readReview(owner)).toMatchObject({ unseen: true });
+    expect(await readReview(owner)).toMatchObject({ unseen: true, reviewerRevision: 2 });
     expect(await readReview(guest)).not.toHaveProperty("unseen");
+    expect(await readReview(guest)).not.toHaveProperty("reviewerRevision");
   });
 
   test("seeing it keeps a waiting thread listed, and a reply clears it", async () => {
     const threadId = await feedback("comment");
-    await changeReview(owner, { action: "seen", revision: 2 });
+    await seen();
     expect(row.waiting).toBe(1);
     expect(row.gsi1pk).toBeDefined();
     expect(await readReview(owner)).toMatchObject({ unseen: false });
-    await changeReview(owner, { action: "reply", revision: 3, threadId, text: "Done." });
+    await changeReview(owner, { action: "reply", revision: 2, threadId, text: "Done." });
     expect(row.waiting).toBe(0);
     expect(row).not.toHaveProperty("gsi1pk");
     expect(row).not.toHaveProperty("gsi1sk");
@@ -208,7 +226,7 @@ describe("attention tracking", () => {
     await feedback("approve");
     expect(row).toMatchObject({ waiting: 0, lastReviewer: { author: "Sam", action: "approve" } });
     expect(row.gsi1pk).toBeDefined();
-    await changeReview(owner, { action: "seen", revision: 2 });
+    await seen();
     expect(row).not.toHaveProperty("gsi1pk");
   });
 
@@ -216,10 +234,61 @@ describe("attention tracking", () => {
     const threadId = await feedback("comment");
     await changeReview(owner, { action: "resolve", revision: 2, threadId });
     expect(row).not.toHaveProperty("gsi1pk");
+    expect(await readReview(owner)).toMatchObject({ unseen: false });
   });
 
-  test("guests cannot mark feedback as seen", async () => {
-    await expect(changeReview(guest, { revision: 1, action: "seen" })).rejects.toMatchObject({ statusCode: 400 });
+  test("seeing feedback leaves the revision alone, so writes in progress still land", async () => {
+    const threadId = await feedback("comment");
+    // A reviewer and the creator both hold revision 2 when the creator's page marks it seen.
+    const { drafts, revision } = await readReview(guest);
+    await seen();
+    expect(row.revision).toBe(2);
+    await changeReview(guest, {
+      revision, action: "approve", version: drafts[0].version, draftId: drafts[0].id, author: "Sam", email: "sam@example.org",
+    });
+    await changeReview(owner, { action: "reply", revision: 3, threadId, text: "Done." });
+    expect(row.revision).toBe(4);
+  });
+
+  test("a late acknowledgement does not hide newer feedback, and a repeat is a no-op", async () => {
+    await feedback("approve");
+    const shown = row.reviewerRevision;
+    await feedback("comment");
+    await changeReview(owner, { action: "seen", reviewerRevision: shown });
+    expect(row.seenRevision).toBe(shown);
+    expect(row.gsi1pk).toBeDefined();
+    expect(await readReview(owner)).toMatchObject({ unseen: true });
+    await seen();
+    await seen();
+    expect(await readReview(owner)).toMatchObject({ unseen: false });
+    // Nothing from the future can be acknowledged.
+    await changeReview(owner, { action: "seen", reviewerRevision: 99 });
+    expect(row.seenRevision).toBe(row.reviewerRevision);
+  });
+
+  test("order comes from revisions, so equal or backwards clocks change nothing", async () => {
+    jest.useFakeTimers({ now: new Date("2026-06-01T00:00:00.000Z") });
+    try {
+      row.expires = Date.now() + 60000;
+      await feedback("comment");
+      await seen();
+      // Same millisecond as the acknowledgement.
+      await feedback("approve");
+      expect(await readReview(owner)).toMatchObject({ unseen: true });
+      await seen();
+      // A reviewer write stamped earlier than the acknowledgement.
+      jest.setSystemTime(new Date("2026-05-31T00:00:00.000Z"));
+      await feedback("approve");
+      expect(await readReview(owner)).toMatchObject({ unseen: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("seen needs the reviewer revision it covers, and guests cannot send it", async () => {
+    await expect(changeReview(owner, { action: "seen" })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(changeReview(owner, { action: "seen", reviewerRevision: 0 })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(changeReview(guest, { revision: 1, action: "seen", reviewerRevision: 1 })).rejects.toMatchObject({ statusCode: 400 });
   });
 });
 
@@ -230,7 +299,7 @@ test("lists the reviews that need the creator, newest first, with a cursor", asy
   const [path, handler] = app.get.mock.calls[2];
   expect(path).toBe("/reviews/attention");
   send.mockReset().mockResolvedValue({
-    Items: [{ campaignId: "C", contentId: "P", waiting: 2, reviewerActivityAt: "2026-01-02", ownerSeenAt: "2026-01-01", lastReviewer: { author: "Sam", action: "comment" } }],
+    Items: [{ campaignId: "C", contentId: "P", waiting: 2, reviewerActivityAt: "2026-01-02", reviewerRevision: 4, seenRevision: 3, lastReviewer: { author: "Sam", action: "comment" } }],
     LastEvaluatedKey: { pk: "x" },
   });
   const event = { requestContext: { authorizer: { sub: "T", authSource: "cognito" } }, queryStringParameters: { limit: "10" } };
@@ -278,7 +347,7 @@ describe("feedback email", () => {
 
   test("a new round starts once the creator has opened the review", async () => {
     await feedback("comment");
-    await changeReview(owner, { action: "seen", revision: 2 });
+    await seen();
     await feedback("approve");
     expect(sent().map(e => e.Detail.subject)).toEqual([
       "Sam left a comment on your campaign", "Sam approved a draft on your campaign",
@@ -306,13 +375,28 @@ describe("feedback email", () => {
   test("sends nothing without an address, when email is off, or for the creator's own writes", async () => {
     delete row.notifyEmail;
     await feedback("comment");
-    row.notifyEmail = "creator@example.org";
-    row.ownerSeenAt = "9999";
+    await seen({ ownerEmail: "creator@example.org" });
+    expect(row.notifyEmail).toBe("creator@example.org");
     process.env.EMAIL_TENANT_ID = "none";
     await feedback("comment");
     process.env.EMAIL_TENANT_ID = "rsc";
-    await changeReview(owner, { action: "seen", revision: 3 });
+    await seen();
     expect(sent()).toHaveLength(0);
+  });
+
+  test("equal clocks do not send a second email within a round or drop the next round's", async () => {
+    jest.useFakeTimers({ now: new Date("2026-06-01T00:00:00.000Z") });
+    try {
+      row.expires = Date.now() + 60000;
+      await feedback("comment");
+      await feedback("comment");
+      await seen();
+      await feedback("approve");
+      await feedback("approve");
+      expect(sent()).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("a failed email does not fail the reviewer's request", async () => {

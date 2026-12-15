@@ -1,5 +1,5 @@
-import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import { ddb, TABLE_NAME } from "../services/ddb.mjs";
+import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { ddb, isConditionalCheckFailed, TABLE_NAME } from "../services/ddb.mjs";
 import { ConflictError, NotFoundError } from "../services/errors.mjs";
 import { tenantPartition } from "./blog.mjs";
 import { campaignKey } from "./campaign.mjs";
@@ -22,12 +22,48 @@ export async function listReviewsNeedingAttention(tenantId, { limit, exclusiveSt
     IndexName: "GSI1",
     KeyConditionExpression: "gsi1pk = :pk",
     ExpressionAttributeValues: { ":pk": reviewAttentionPartition(tenantId) },
-    ProjectionExpression: "campaignId, contentId, waiting, reviewerActivityAt, ownerSeenAt, lastReviewer",
+    ProjectionExpression: "campaignId, contentId, waiting, reviewerActivityAt, reviewerRevision, seenRevision, lastReviewer",
     ScanIndexForward: false,
     Limit: limit,
     ExclusiveStartKey: exclusiveStartKey,
   }));
   return { items: result.Items ?? [], lastEvaluatedKey: result.LastEvaluatedKey };
+}
+
+// Records that the creator has seen reviewer feedback up to `seen`. This is
+// the creator opening a page, so it must never get in the way of a real
+// write: it leaves `revision` alone and touches only its own attributes.
+// When that was the last thing keeping the review in the attention list, the
+// index attributes go in the same write. The conditions make a late or
+// repeated acknowledgement a no-op and keep feedback newer than `seen` unseen.
+//
+// A reviewer write that loaded the row before this and commits after it puts
+// its own copy back, which undoes the acknowledgement. That write also raises
+// reviewerRevision, so the review is unseen again either way.
+export async function acknowledgeReview({ tenantId, campaignId, contentId }, seen, notifyEmail) {
+  const base = {
+    TableName: TABLE_NAME,
+    Key: reviewKey(tenantId, campaignId, contentId),
+    ExpressionAttributeValues: { ":seen": seen, ...(notifyEmail && { ":email": notifyEmail }) },
+  };
+  const set = `SET seenRevision = :seen${notifyEmail ? ", notifyEmail = :email" : ""}`;
+  const newer = "(attribute_not_exists(seenRevision) OR seenRevision < :seen)";
+  const attempts = [
+    {
+      UpdateExpression: `${set} REMOVE gsi1pk, gsi1sk`,
+      ConditionExpression: `reviewerRevision = :seen AND waiting = :none AND ${newer}`,
+      ExpressionAttributeValues: { ...base.ExpressionAttributeValues, ":none": 0 },
+    },
+    { UpdateExpression: set, ConditionExpression: `reviewerRevision >= :seen AND ${newer}` },
+  ];
+  for (const attempt of attempts) {
+    try {
+      await ddb.send(new UpdateCommand({ ...base, ...attempt }));
+      return;
+    } catch (err) {
+      if (!isConditionalCheckFailed(err)) throw err;
+    }
+  }
 }
 
 async function read(Key) {

@@ -1964,14 +1964,20 @@ drafts live with this review and are separate from published URL tracking.
 
 Send `PUT` to the same path with the current `revision` and an `action`.
 
-For the creator the response also carries `unseen`: `true` while a reviewer
-has written since the creator last opened or changed the review. Send the
-`seen` action to clear it. The dashboard does this when the Review tab opens.
+For the creator the response also carries `unseen` and `reviewerRevision`.
+`unseen` is `true` while a reviewer has written since the creator last opened
+or changed the review. `reviewerRevision` is the revision of the latest
+reviewer write. To clear `unseen`, send `{ "action": "seen",
+"reviewerRevision": <the value shown> }`. This action takes no `revision` and
+does not change it, so it never conflicts with a reply or a reviewer's
+submission. Feedback newer than the value sent stays unseen. The dashboard
+sends it when the Review tab opens.
 
 `GET /reviews/attention` lists the creator's reviews that need them, newest
 reviewer activity first: `{ reviews: [{ campaign_id, content_id, waiting,
 unseen, last_activity_at, last_reviewer: { author, action } | null }],
-nextStartKey }`. A review is listed while `waiting` is above zero (open
+nextStartKey }`. Follow `nextStartKey` to the end: a page can
+hold fewer reviews than `limit` when the reviews on it are large. A review is listed while `waiting` is above zero (open
 threads whose last message is a reviewer's) or `unseen` is true. It accepts
 `limit` (1 to 100, default 50) and `startKey`. A review written before this
 endpoint existed appears after its next change.
