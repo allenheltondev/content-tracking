@@ -9,12 +9,16 @@ interface Props {
   narration: Narration | null;
   // The audio app's address. Null hides the links (local development).
   audioAppUrl?: string | null;
+  // Reads the narration again. The audio app's report can take a moment to
+  // arrive, so the card offers this next to the automatic refresh on return.
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
 // A blog post's narration: where it stands, the published audio, and the way
 // into Audio Enhancer, where recording and publishing happen. Booked only
 // shows what that app reports.
-export default function ContentNarration({ contentId, narration, audioAppUrl = AUDIO_APP_URL }: Props): ReactElement {
+export default function ContentNarration({ contentId, narration, audioAppUrl = AUDIO_APP_URL, onRefresh, refreshing = false }: Props): ReactElement {
   const state = narrationState(narration);
   const trackUrl = audioAppUrl && narration?.track_id ? narrationTrackUrl(audioAppUrl, narration.track_id) : null;
   const recordUrl = audioAppUrl ? recordNarrationUrl(audioAppUrl, contentId) : null;
@@ -27,6 +31,11 @@ export default function ContentNarration({ contentId, narration, audioAppUrl = A
           <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${state.className}`}>{state.label}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onRefresh && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? 'Checking…' : 'Refresh'}
+            </button>
+          )}
           {trackUrl && (
             <a className="btn btn-secondary btn-sm" href={trackUrl} target="_blank" rel="noreferrer">
               Open recording

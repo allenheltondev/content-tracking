@@ -91,9 +91,10 @@ export default function ContentDetail(): ReactElement {
   const query = useQuery({
     queryKey: ['content', contentId],
     queryFn: () => getContent(apiFetch, contentId),
-    // Narration changes in another app, usually in another tab. Coming back
-    // to the tab that shows it picks up what happened there.
-    refetchOnWindowFocus: searchParams.get('tab') === 'distribute' ? 'always' : false,
+    // A blog post's narration changes in another app, usually in another
+    // browser tab, and the progress strip links there from every section.
+    // Coming back to this page picks up what happened there.
+    refetchOnWindowFocus: (q) => (q.state.data?.type === 'blog' ? 'always' : false),
   });
   const content = query.data ?? null;
   const loading = query.isPending;
@@ -217,7 +218,12 @@ export default function ContentDetail(): ReactElement {
 
             {activeTab === 'distribute' && (
               <>
-                <ContentNarration contentId={content.content_id} narration={content.narration ?? null} />
+                <ContentNarration
+                  contentId={content.content_id}
+                  narration={content.narration ?? null}
+                  onRefresh={() => void query.refetch()}
+                  refreshing={query.isFetching}
+                />
                 <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
               </>
             )}

@@ -929,10 +929,23 @@ none. It is read-only here. No API route writes it.
 
 The state arrives as `Narration Updated` events (source `audio-enhancer`) on
 the default EventBridge bus, handled by `functions/narration-updated`. The
-event's `userId` is the Cognito `sub`, which is the tenant id here. An event
-older than the stored state is ignored, and an `unlinked` event only applies
-when it names the recording the post is linked to. Failed events land in the
-`content-tracking-narration-updated-dlq-<env>` queue.
+event's `userId` is the Cognito `sub`, which is the tenant id here. Failed
+events land in the `content-tracking-narration-updated-dlq-<env>` queue.
+
+Events can arrive late, twice or out of order, so the stored state is a merge
+(`api/services/narration-state.mjs`) and the same events give the same result
+in any order:
+
+- Each recording keeps the newest change seen for it, an unlink included. A
+  late or repeated event for that recording is dropped, and an unlinked
+  recording cannot be brought back by an older link.
+- The linked recording is the one changed most recently among those not
+  unlinked.
+- The public file is ordered by its own publish time, apart from which
+  recording is linked. A publish that arrives after a newer recording's link,
+  or after its own recording's unlink, still counts.
+- Changes carrying the same instant resolve by a fixed rule, and every write
+  is conditional on a version counter.
 
 ### PATCH /content/{contentId}
 
