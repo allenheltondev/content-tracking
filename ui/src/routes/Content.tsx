@@ -174,6 +174,7 @@ export default function Content(): ReactElement {
                         {[
                           contentTypeLabel(c.type),
                           stage.when,
+                          c.narration?.audio_url ? 'Narrated' : null,
                           c.campaign_id ? `Sponsored${campaignName ? `: ${campaignName}` : ''}` : null,
                         ]
                           .filter(Boolean)

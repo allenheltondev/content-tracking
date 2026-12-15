@@ -23,6 +23,8 @@ import {
 } from '../api/crosspostSettings';
 import { createVoiceSample } from '../api/voice';
 import ContentNarration from '../components/ContentNarration';
+import ContentProgress from '../components/ContentProgress';
+import type { ContentTab } from '../lib/contentProgress';
 import ContentSponsorship from '../components/ContentSponsorship';
 import KeyValueEditor, { type Pair } from '../components/KeyValueEditor';
 import type {
@@ -51,7 +53,6 @@ const CONTENT_SOURCES: ContentSource[] = ['owned', 'sponsored'];
 // The page's sections, in the order the work happens: write the piece, put
 // it out, see how it did. Distribute is cross-posting, which only blog posts
 // have.
-type ContentTab = 'review' | 'write' | 'distribute' | 'results';
 const TAB_LABELS: Record<ContentTab, string> = {
   write: 'Write',
   review: 'Review',
@@ -164,6 +165,8 @@ export default function ContentDetail(): ReactElement {
                 </div>
               )}
             </header>
+
+            <ContentProgress content={content} activeTab={activeTab} onSelectTab={selectTab} />
 
             <ActionsRow
               content={content}
