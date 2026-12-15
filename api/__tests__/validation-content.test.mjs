@@ -155,6 +155,7 @@ describe("validation/content", () => {
         campaign_id: "camp-1",
         publish_date: null,
         links: { url: "https://x/y" },
+        narration: null,
         created_at: "t0",
         updated_at: "t1",
       });

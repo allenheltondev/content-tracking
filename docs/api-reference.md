@@ -903,6 +903,53 @@ blog row exists — so cross-post, which reads the blog entity, works).
 
 - `200 OK` — [Content](#content-object) plus `content_backed` / `blog_backed`.
 
+#### Narration
+
+Content reads and list rows carry `narration`: where the post's narration
+stands, as the Audio Enhancer app last reported it. `null` when the post has
+none. It is read-only here. No API route writes it.
+
+```json
+{
+  "status": "published",
+  "track_id": "3f1c…",
+  "audio_url": "https://bucket.s3.amazonaws.com/audio/my_post.mp3",
+  "published_at": "2026-12-01T10:00:00.000Z",
+  "updated_at": "2026-12-01T10:00:00.000Z"
+}
+```
+
+- `status` is where the linked recording stands: `recorded`, `enhanced` or
+  `published`.
+- `track_id` is the recording in Audio Enhancer. `null` once the recording
+  that published the file has been unlinked.
+- `audio_url` and `published_at` describe the public file. They stay while a
+  newer recording is in progress, so `status` can be `recorded` with an
+  `audio_url` set.
+
+The state arrives as `Narration Updated` events (source `audio-enhancer`) on
+the default EventBridge bus, handled by `functions/narration-updated`. The
+event's `userId` is the Cognito `sub`, which is the tenant id here. Failed
+events land in the `content-tracking-narration-updated-dlq-<env>` queue.
+
+Events can arrive late, twice or out of order, so the stored state is a merge
+(`api/services/narration-state.mjs`) and the same events give the same result
+in any order:
+
+- Each recording keeps the newest change seen for it, an unlink included. A
+  late or repeated event for that recording is dropped, and an unlinked
+  recording cannot be brought back by an older link.
+- The linked recording is the one changed most recently among those not
+  unlinked.
+- The public file is ordered by its own publish time (`publishedAt` in the
+  event), apart from which recording is linked and from when the event was
+  made. A publish that arrives after a newer recording's link, or after its
+  own recording's unlink, still counts. An event with any status can carry
+  the file, so a recording that has left the post still reports what it
+  published for it, and repeating an old publication does not make it new.
+- Changes carrying the same instant resolve by a fixed rule, and every write
+  is conditional on a version counter.
+
 ### PATCH /content/{contentId}
 
 Update editable fields (`title`, `slug`, `type`, `source`, `status`,

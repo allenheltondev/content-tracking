@@ -2,12 +2,12 @@ import type { ReactElement } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   AppNav,
-  readySetCloudServices,
   type AppNavItem,
   type AppNavLinkProps,
   type AppTheme,
 } from '@readysetcloud/ui';
 import { useAuth } from './auth/useAuth';
+import { AUDIO_APP_URL, appServices } from './lib/narration';
 import { navIcons } from './components/NavIcons';
 import ChatWidget from './components/ChatWidget';
 
@@ -88,7 +88,7 @@ export default function App(): ReactElement {
         layout="side"
         linkComponent={RouterLink}
         navItems={navItems}
-        services={readySetCloudServices}
+        services={appServices(AUDIO_APP_URL)}
         authState={isAuthenticated ? 'authenticated' : 'anonymous'}
         user={user ? { name: displayName, email: user.email || user.username } : undefined}
         onProfileClick={() => navigate('/profile')}

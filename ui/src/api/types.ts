@@ -976,6 +976,17 @@ export type ContentType = 'blog' | 'social' | 'video';
 export type ContentSource = 'owned' | 'sponsored';
 export type ContentStatus = 'draft' | 'scheduled' | 'published' | 'archived';
 
+// A post's narration, as the Audio Enhancer app last reported it. `status` is
+// where the linked recording stands. `audio_url` is the published file, which
+// stays up while a newer recording is in progress.
+export interface ContentNarration {
+  status: 'recorded' | 'enhanced' | 'published';
+  track_id: string | null;
+  audio_url: string | null;
+  published_at: string | null;
+  updated_at: string;
+}
+
 // List representation: omits content_markdown so a content list doesn't ship
 // every item's full body.
 export interface ContentSummary {
@@ -996,6 +1007,8 @@ export interface ContentSummary {
   campaign_id: string | null;
   publish_date: string | null;
   links: Record<string, string>;
+  // Null when the piece has none. Optional so older fixtures stay valid.
+  narration?: ContentNarration | null;
   created_at: string;
   updated_at: string;
 }

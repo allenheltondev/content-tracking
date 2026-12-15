@@ -1,6 +1,7 @@
 import { BadRequestError } from "../services/errors.mjs";
 import { absolutizeCanonical, isRelativeCanonical } from "../services/canonical-url.mjs";
 import { CAMPAIGN_ID_RE, ISO_DATE_RE, requireCampaignId } from "./common.mjs";
+import { formatNarration } from "./narration.mjs";
 
 // Validation + formatting for the Content entity. Request/response bodies are
 // snake_case; internal storage is camelCase (matching validation/blog.mjs).
@@ -240,6 +241,7 @@ export function formatContent(row, { canonicalBaseUrl = null } = {}) {
     campaign_id: row.campaignId ?? null,
     publish_date: row.publishDate ?? null,
     links: row.links ?? {},
+    narration: formatNarration(row.narration),
     created_at: row.createdAt,
     updated_at: row.updatedAt,
   };

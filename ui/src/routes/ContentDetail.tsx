@@ -22,6 +22,9 @@ import {
   getCrosspostSettings,
 } from '../api/crosspostSettings';
 import { createVoiceSample } from '../api/voice';
+import ContentNarration from '../components/ContentNarration';
+import ContentProgress from '../components/ContentProgress';
+import type { ContentTab } from '../lib/contentProgress';
 import ContentSponsorship from '../components/ContentSponsorship';
 import KeyValueEditor, { type Pair } from '../components/KeyValueEditor';
 import type {
@@ -50,7 +53,6 @@ const CONTENT_SOURCES: ContentSource[] = ['owned', 'sponsored'];
 // The page's sections, in the order the work happens: write the piece, put
 // it out, see how it did. Distribute is cross-posting, which only blog posts
 // have.
-type ContentTab = 'review' | 'write' | 'distribute' | 'results';
 const TAB_LABELS: Record<ContentTab, string> = {
   write: 'Write',
   review: 'Review',
@@ -89,6 +91,10 @@ export default function ContentDetail(): ReactElement {
   const query = useQuery({
     queryKey: ['content', contentId],
     queryFn: () => getContent(apiFetch, contentId),
+    // A blog post's narration changes in another app, usually in another
+    // browser tab, and the progress strip links there from every section.
+    // Coming back to this page picks up what happened there.
+    refetchOnWindowFocus: (q) => (q.state.data?.type === 'blog' ? 'always' : false),
   });
   const content = query.data ?? null;
   const loading = query.isPending;
@@ -161,6 +167,8 @@ export default function ContentDetail(): ReactElement {
               )}
             </header>
 
+            <ContentProgress content={content} activeTab={activeTab} onSelectTab={selectTab} />
+
             <ActionsRow
               content={content}
               apiFetch={apiFetch}
@@ -209,7 +217,15 @@ export default function ContentDetail(): ReactElement {
             )}
 
             {activeTab === 'distribute' && (
-              <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
+              <>
+                <ContentNarration
+                  contentId={content.content_id}
+                  narration={content.narration ?? null}
+                  onRefresh={() => void query.refetch()}
+                  refreshing={query.isFetching}
+                />
+                <ContentCrosspostPanel contentId={content.content_id} apiFetch={apiFetch} />
+              </>
             )}
 
             {activeTab === 'results' && (

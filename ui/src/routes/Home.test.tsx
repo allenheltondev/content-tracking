@@ -192,6 +192,31 @@ describe('Home', () => {
     expect(within(panel).getByText('Unpaid')).toBeInTheDocument();
   });
 
+  it('reminds about a recent post with no published narration, once some post has one', async () => {
+    const narration = {
+      status: 'published' as const,
+      track_id: 't1',
+      audio_url: 'https://cdn.example/a.mp3',
+      published_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+    vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Far off', { endDate: day(60) })] });
+    vi.mocked(listContent).mockResolvedValue({
+      content: [
+        piece('Narrated long ago', { status: 'published', publish_date: day(-90), narration }),
+        piece('Fresh post', { status: 'published', publish_date: day(-1), narration: null }),
+      ],
+      nextStartKey: null,
+    });
+    renderHome();
+
+    const panel = await attentionPanel();
+    const link = await within(panel).findByRole('link', { name: /Fresh post/ });
+    expect(link).toHaveAttribute('href', '/content/Fresh post?tab=distribute');
+    expect(within(link.closest('li') as HTMLElement).getByText(/No narration recorded/)).toBeInTheDocument();
+    expect(within(panel).queryByRole('link', { name: /Narrated long ago/ })).toBeNull();
+  });
+
   it('says so when nothing is waiting', async () => {
     vi.mocked(listAllCampaigns).mockResolvedValue({ campaigns: [campaign('Far off', { endDate: day(30) })] });
     vi.mocked(listContent).mockResolvedValue({ content: [piece('Just a draft', {})], nextStartKey: null });
