@@ -13,12 +13,14 @@ vi.mock('../auth/useApiFetch', async (orig) => ({
 }));
 vi.mock('../api/campaigns', () => ({ listAllCampaigns: vi.fn() }));
 vi.mock('../api/content', () => ({ listContent: vi.fn() }));
+vi.mock('../api/draftReview', () => ({ listReviewAttention: vi.fn() }));
 vi.mock('../api/revenue', () => ({ getRevenue: vi.fn() }));
 vi.mock('../api/vendors', () => ({ listAllVendors: vi.fn() }));
 vi.mock('../components/UploadBriefButton', () => ({ default: () => null }));
 
 const { listAllCampaigns } = await import('../api/campaigns');
 const { listContent } = await import('../api/content');
+const { listReviewAttention } = await import('../api/draftReview');
 const { getRevenue } = await import('../api/revenue');
 const { listAllVendors } = await import('../api/vendors');
 const { default: Home } = await import('./Home');
@@ -85,9 +87,42 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getRevenue).mockResolvedValue(revenue);
   vi.mocked(listAllVendors).mockResolvedValue({ vendors: [] });
+  vi.mocked(listReviewAttention).mockResolvedValue({ reviews: [] });
 });
 
 describe('Home', () => {
+  it('lists reviewer feedback that is waiting, and skips a review whose campaign moved on', async () => {
+    vi.mocked(listAllCampaigns).mockResolvedValue({
+      campaigns: [
+        campaign('Acme launch', { content_id: 'P1' }),
+        campaign('Approved one', { content_id: 'P2' }),
+        campaign('Relinked', { content_id: 'P9' }),
+      ],
+    });
+    vi.mocked(listContent).mockResolvedValue({ content: [], nextStartKey: null });
+    const base = { unseen: true, last_activity_at: '2026-01-02T00:00:00.000Z' };
+    vi.mocked(listReviewAttention).mockResolvedValue({
+      reviews: [
+        { ...base, campaign_id: 'Acme launch', content_id: 'P1', waiting: 2, last_reviewer: { author: 'Dana', action: 'comment' } },
+        { ...base, campaign_id: 'Approved one', content_id: 'P2', waiting: 0, last_reviewer: { author: 'Sam', action: 'approve' } },
+        { ...base, campaign_id: 'Relinked', content_id: 'P3', waiting: 1, last_reviewer: null },
+        { ...base, campaign_id: 'Gone', content_id: 'P4', waiting: 1, last_reviewer: null },
+      ],
+    });
+    renderHome();
+
+    const panel = await attentionPanel();
+    const waitingLink = await within(panel).findByRole('link', { name: /Acme launch/ });
+    expect(waitingLink).toHaveAttribute('href', '/content/P1?tab=review');
+    const waiting = waitingLink.closest('li') as HTMLElement;
+    expect(waiting).toHaveTextContent('2 threads are waiting for your reply');
+    expect(waiting).toHaveTextContent('Reply needed');
+    const approved = within(panel).getByRole('link', { name: /Approved one/ }).closest('li') as HTMLElement;
+    expect(approved).toHaveTextContent('Sam approved a draft');
+    expect(approved).toHaveTextContent('New feedback');
+    expect(within(panel).getAllByRole('link')).toHaveLength(2);
+  });
+
   it('lists overdue, due-soon, unpaid and soon-to-publish work, most urgent first', async () => {
     vi.mocked(listAllCampaigns).mockResolvedValue({
       campaigns: [

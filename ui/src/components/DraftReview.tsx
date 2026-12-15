@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiFetch } from '../auth/useApiFetch';
@@ -37,6 +37,20 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
     staleTime: 0,
   });
   const review = query.data;
+  // Opening the review as its creator marks the reviewers' feedback as seen,
+  // which takes it off Home unless a thread still waits on a reply.
+  const unseenRevision = !token && review?.unseen ? review.revision : undefined;
+  const markedSeen = useRef<number | undefined>(undefined);
+  const { refetch } = query;
+  useEffect(() => {
+    if (unseenRevision === undefined || markedSeen.current === unseenRevision) return;
+    markedSeen.current = unseenRevision;
+    draftReviewApi(api, campaignId)
+      .change({ action: 'seen', revision: unseenRevision })
+      .then(() => Promise.all([refetch(), client.invalidateQueries({ queryKey: ['draft-reviews'] })]))
+      // Best-effort: the feedback stays marked as new until the next visit.
+      .catch(() => undefined);
+  }, [unseenRevision, api, campaignId, client, refetch]);
   if (query.isError) return <p role="alert">Review unavailable. Check the link or refresh the page.</p>;
   if (!review) return <p>Loading draft review…</p>;
   const send: Send = async (action, fields) => {
@@ -46,6 +60,8 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
       await reviewApi.change({ action, author, email, revision: review.revision, ...fields });
       await query.refetch();
       if (action === 'accept') await client.invalidateQueries({ queryKey: ['content', review.drafts[0].id] });
+      // A reply or a decision can take the review off Home's attention list.
+      if (!token) void client.invalidateQueries({ queryKey: ['draft-reviews'] });
       return true;
     } catch (err) {
       setError((err as Error).message);

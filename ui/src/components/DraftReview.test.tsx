@@ -62,3 +62,23 @@ it('allows approval of just the social draft with email alone', async () => {
     body: { action: 'approve', author: '', email: 'a@example.org', draftId: 'post', version: 'v2', revision: 6 },
   }));
 });
+
+it('marks new feedback as seen once when the creator opens the review', async () => {
+  api.mockReset();
+  api.mockImplementation(async (_path: string, options?: { method?: string }) =>
+    options?.method === 'PUT' ? undefined : { revision: 7, drafts: [draft], threads: [], unseen: api.mock.calls.length < 2 });
+  show();
+  await waitFor(() => expect(api).toHaveBeenCalledWith('/campaigns/C/review', {
+    headers: undefined, method: 'PUT', body: { action: 'seen', revision: 7 },
+  }));
+  await screen.findByText('Create review link');
+  expect(api.mock.calls.filter(([, o]) => o?.method === 'PUT')).toHaveLength(1);
+});
+
+it('does not mark anything as seen for a reviewer', async () => {
+  api.mockReset();
+  api.mockResolvedValue({ revision: 7, drafts: [draft], threads: [], unseen: true });
+  show('secret');
+  await screen.findByPlaceholderText('Your email');
+  expect(api.mock.calls.some(([, o]) => o?.method === 'PUT')).toBe(false);
+});

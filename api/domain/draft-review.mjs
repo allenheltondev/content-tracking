@@ -1,4 +1,4 @@
-import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb, TABLE_NAME } from "../services/ddb.mjs";
 import { ConflictError, NotFoundError } from "../services/errors.mjs";
 import { tenantPartition } from "./blog.mjs";
@@ -7,6 +7,27 @@ import { contentKey, findContent } from "./content.mjs";
 
 function reviewKey(tenantId, campaignId, contentId) {
   return { pk: tenantPartition(tenantId), sk: `CONTENT#${contentId}#DRAFTREVIEW#${campaignId}` };
+}
+
+// Reviews with reviewer feedback the creator has not dealt with yet. The
+// index attributes are only on a review while that is true, so this
+// partition holds nothing else.
+export function reviewAttentionPartition(tenantId) {
+  return `${tenantPartition(tenantId)}#REVIEWATTENTION`;
+}
+
+export async function listReviewsNeedingAttention(tenantId, { limit, exclusiveStartKey } = {}) {
+  const result = await ddb.send(new QueryCommand({
+    TableName: TABLE_NAME,
+    IndexName: "GSI1",
+    KeyConditionExpression: "gsi1pk = :pk",
+    ExpressionAttributeValues: { ":pk": reviewAttentionPartition(tenantId) },
+    ProjectionExpression: "campaignId, contentId, waiting, reviewerActivityAt, ownerSeenAt, lastReviewer",
+    ScanIndexForward: false,
+    Limit: limit,
+    ExclusiveStartKey: exclusiveStartKey,
+  }));
+  return { items: result.Items ?? [], lastEvaluatedKey: result.LastEvaluatedKey };
 }
 
 async function read(Key) {

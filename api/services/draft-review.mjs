@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "ulid";
-import { loadReview, saveReview } from "../domain/draft-review.mjs";
-import { reviewerIdentity, reviewText, validateAction, validateSelection } from "../validation/draft-review.mjs";
+import { loadReview, reviewAttentionPartition, saveReview } from "../domain/draft-review.mjs";
+import { hasUnseenFeedback, reviewerIdentity, reviewText, validateAction, validateSelection } from "../validation/draft-review.mjs";
 import { validateContentUpdate } from "../validation/content.mjs";
 import { BadRequestError, ConflictError } from "./errors.mjs";
 
@@ -66,13 +66,38 @@ export async function readReview({ campaignId, owner, token }) {
         .map(identityForViewer),
     })),
     ...(owner && link && expires > Date.now() && { token: link, expires }),
+    ...(owner && { unseen: hasUnseenFeedback(state.row) }),
   };
+}
+
+// Records who acted last and keeps the review in the creator's attention
+// list while it needs them: a thread is waiting on a reply, or a reviewer has
+// written since the creator last opened or changed the review.
+export function trackAttention({ row, tenantId, campaignId, contentId }, body, owner, now = new Date().toISOString()) {
+  if (owner) {
+    row.ownerSeenAt = now;
+  } else {
+    row.reviewerActivityAt = now;
+    row.lastReviewer = { author: reviewerIdentity(body).author, action: body.action };
+  }
+  row.campaignId = campaignId;
+  row.contentId = contentId;
+  row.waiting = row.threads.filter(t => t.status === "open" && t.messages.at(-1)?.creator === false).length;
+  if (row.waiting || hasUnseenFeedback(row)) {
+    row.gsi1pk = reviewAttentionPartition(tenantId);
+    row.gsi1sk = `${row.reviewerActivityAt ?? now}#${campaignId}`;
+  } else {
+    delete row.gsi1pk;
+    delete row.gsi1sk;
+  }
 }
 
 export function applyFeedback(state, body, owner) {
   const { row } = state;
   validateAction(body, owner, row.revision);
   const { action } = body;
+  // Opening the review is enough to mark its feedback as seen.
+  if (action === "seen") return;
   if (action === "share") {
     row.linkEpoch = state.content.reviewEpoch ?? null;
     row.token = randomBytes(24).toString("hex");
@@ -160,6 +185,7 @@ export async function changeReview({ campaignId, owner, token }, body) {
   if (replacement !== undefined) state.content.contentMarkdown = replacement;
   const versions = new Map(drafts(state).map(d => [d.id, d.version]));
   state.row.approvals = (state.row.approvals ?? []).filter(a => versions.get(a.draftId) === a.version);
+  trackAttention(state, body, owner);
   // Leave space for decisions and revocation even when public feedback fills the quota.
   const limit = !owner ? 240000 : ["post", "reply"].includes(body.action) ? 300000 : 380000;
   if (Buffer.byteLength(JSON.stringify(state.row)) > limit) {

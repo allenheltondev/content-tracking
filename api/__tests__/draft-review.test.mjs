@@ -32,7 +32,7 @@ async function feedback(action, index = 0) {
   await changeReview(guest, {
     revision, action, version, draftId: id, start: 8, quote: "one", author: "Sam", email: "sam@example.org", text: "three",
   });
-  return row.threads[0].id;
+  return row.threads[0]?.id;
 }
 
 test("limits shared data and rejects missing, revoked, expired and foreign access", async () => {
@@ -177,4 +177,72 @@ test("public routes accept a case-insensitive token header only", async () => {
       await expect(handler({ event, params })).resolves.toMatchObject({ statusCode: 200 });
     }
   }
+});
+
+describe("attention tracking", () => {
+  test("a reviewer's comment puts the review in the creator's attention list", async () => {
+    await feedback("comment");
+    expect(row).toMatchObject({
+      waiting: 1, campaignId: "C", contentId: "P",
+      gsi1pk: "TENANT#T#REVIEWATTENTION",
+      lastReviewer: { author: "Sam", action: "comment" },
+    });
+    expect(row.gsi1sk).toBe(`${row.reviewerActivityAt}#C`);
+    expect(await readReview(owner)).toMatchObject({ unseen: true });
+    expect(await readReview(guest)).not.toHaveProperty("unseen");
+  });
+
+  test("seeing it keeps a waiting thread listed, and a reply clears it", async () => {
+    const threadId = await feedback("comment");
+    await changeReview(owner, { action: "seen", revision: 2 });
+    expect(row.waiting).toBe(1);
+    expect(row.gsi1pk).toBeDefined();
+    expect(await readReview(owner)).toMatchObject({ unseen: false });
+    await changeReview(owner, { action: "reply", revision: 3, threadId, text: "Done." });
+    expect(row.waiting).toBe(0);
+    expect(row).not.toHaveProperty("gsi1pk");
+    expect(row).not.toHaveProperty("gsi1sk");
+  });
+
+  test("an approval is listed until the creator sees it", async () => {
+    await feedback("approve");
+    expect(row).toMatchObject({ waiting: 0, lastReviewer: { author: "Sam", action: "approve" } });
+    expect(row.gsi1pk).toBeDefined();
+    await changeReview(owner, { action: "seen", revision: 2 });
+    expect(row).not.toHaveProperty("gsi1pk");
+  });
+
+  test("resolving the last waiting thread clears it", async () => {
+    const threadId = await feedback("comment");
+    await changeReview(owner, { action: "resolve", revision: 2, threadId });
+    expect(row).not.toHaveProperty("gsi1pk");
+  });
+
+  test("guests cannot mark feedback as seen", async () => {
+    await expect(changeReview(guest, { revision: 1, action: "seen" })).rejects.toMatchObject({ statusCode: 400 });
+  });
+});
+
+test("lists the reviews that need the creator, newest first, with a cursor", async () => {
+  const { registerDraftReviewRoutes } = await import("../routes/draft-review.mjs");
+  const app = { get: jest.fn(), put: jest.fn() };
+  registerDraftReviewRoutes(app);
+  const [path, handler] = app.get.mock.calls[2];
+  expect(path).toBe("/reviews/attention");
+  send.mockReset().mockResolvedValue({
+    Items: [{ campaignId: "C", contentId: "P", waiting: 2, reviewerActivityAt: "2026-01-02", ownerSeenAt: "2026-01-01", lastReviewer: { author: "Sam", action: "comment" } }],
+    LastEvaluatedKey: { pk: "x" },
+  });
+  const event = { requestContext: { authorizer: { sub: "T", authSource: "cognito" } }, queryStringParameters: { limit: "10" } };
+  const response = await handler({ event });
+  expect(send.mock.lastCall[0].input).toMatchObject({
+    IndexName: "GSI1", Limit: 10, ScanIndexForward: false,
+    ExpressionAttributeValues: { ":pk": "TENANT#T#REVIEWATTENTION" },
+  });
+  const body = JSON.parse(response.body);
+  expect(body.reviews).toEqual([{
+    campaign_id: "C", content_id: "P", waiting: 2, unseen: true,
+    last_activity_at: "2026-01-02", last_reviewer: { author: "Sam", action: "comment" },
+  }]);
+  expect(typeof body.nextStartKey).toBe("string");
 });

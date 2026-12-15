@@ -26,6 +26,23 @@ export interface Review {
   threads: Thread[];
   token?: string;
   expires?: number;
+  // Owner only: a reviewer has written since the creator last opened it.
+  unseen?: boolean;
+}
+
+// A review with feedback the creator has not dealt with yet.
+export interface ReviewAttention {
+  campaign_id: string;
+  content_id: string;
+  // Open threads whose last message is a reviewer's.
+  waiting: number;
+  unseen: boolean;
+  last_activity_at: string | null;
+  last_reviewer: { author: string; action: string } | null;
+}
+
+export function listReviewAttention(api: ApiFetch): Promise<{ reviews: ReviewAttention[] }> {
+  return api<{ reviews: ReviewAttention[] }>('/reviews/attention');
 }
 
 export function draftReviewApi(api: ApiFetch, campaignId: string, token?: string) {

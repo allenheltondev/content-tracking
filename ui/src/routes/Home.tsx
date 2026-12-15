@@ -6,6 +6,7 @@ import { useApiFetch } from '../auth/useApiFetch';
 import { listAllCampaigns } from '../api/campaigns';
 import { getRevenue } from '../api/revenue';
 import { listContent } from '../api/content';
+import { listReviewAttention, type ReviewAttention } from '../api/draftReview';
 import type { Campaign, ContentSummary } from '../api/types';
 import PageHeader from '../components/PageHeader';
 import UploadBriefButton from '../components/UploadBriefButton';
@@ -62,13 +63,19 @@ export default function Home(): ReactElement {
     queryFn: () => getRevenue(apiFetch, { year: CURRENT_YEAR, grouping: 'month' }),
   });
 
+  // Best-effort, like content: Home still works when reviews fail to load.
+  const reviewsQuery = useQuery({
+    queryKey: ['draft-reviews', 'attention'],
+    queryFn: () => listReviewAttention(apiFetch).catch(() => ({ reviews: [] as ReviewAttention[] })),
+  });
+
   const content = contentQuery.data?.content;
   const campaigns = campaignsQuery.data?.campaigns;
   const revenue = revenueQuery.data;
 
   const attention = useMemo(
-    () => buildAttention(content ?? [], campaigns ?? [], sponsorName),
-    [content, campaigns, sponsorName],
+    () => buildAttention(content ?? [], campaigns ?? [], reviewsQuery.data?.reviews ?? [], sponsorName),
+    [content, campaigns, reviewsQuery.data, sponsorName],
   );
 
   const inProgress = useMemo(
@@ -245,11 +252,21 @@ export default function Home(): ReactElement {
   );
 }
 
-// Everything with a date that has passed or lands within the week, plus
-// finished work that has not been paid.
+// What a reviewer did last, for the line under the campaign's name.
+function reviewDetail(review: ReviewAttention): string {
+  const who = review.last_reviewer?.author ?? 'A reviewer';
+  if (review.waiting > 0) {
+    return `${review.waiting} ${review.waiting === 1 ? 'thread is' : 'threads are'} waiting for your reply`;
+  }
+  return review.last_reviewer?.action === 'approve' ? `${who} approved a draft` : `${who} left feedback`;
+}
+
+// Everything with a date that has passed or lands within the week, finished
+// work that has not been paid, and reviewer feedback not yet dealt with.
 function buildAttention(
   content: ContentSummary[],
   campaigns: Campaign[],
+  reviews: ReviewAttention[],
   sponsorName: (c: Campaign) => string | null,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -288,6 +305,23 @@ function buildAttention(
         rank: SOON_DAYS + 1,
       });
     }
+  }
+
+  const campaignById = new Map(campaigns.map((c) => [c.campaign_id, c]));
+  for (const review of reviews) {
+    // A review whose campaign has since moved to another piece is stale.
+    const c = campaignById.get(review.campaign_id);
+    if (!c || c.content_id !== review.content_id) continue;
+    items.push({
+      key: `review-${review.campaign_id}`,
+      to: `/content/${review.content_id}?tab=review`,
+      title: c.name,
+      detail: [sponsorName(c), reviewDetail(review)].filter(Boolean).join(' · '),
+      pill: review.waiting > 0 ? 'Reply needed' : 'New feedback',
+      tone: review.waiting > 0 ? 'warning' : 'neutral',
+      // Alongside work due today: after anything overdue, before the week ahead.
+      rank: 0,
+    });
   }
 
   for (const c of content) {
