@@ -20,10 +20,11 @@ vi.mock('../api/content', async (orig) => ({
   getContentAnalytics: vi.fn(),
   crosspostContent: vi.fn(),
   addPublishVariant: vi.fn(),
+  getCrosspostCopy: vi.fn(),
 }));
 
 const { getCrosspostSettings } = await import('../api/crosspostSettings');
-const { getContentAnalytics, crosspostContent, addPublishVariant } = await import('../api/content');
+const { getContentAnalytics, crosspostContent, addPublishVariant, getCrosspostCopy } = await import('../api/content');
 const { ContentCrosspostPanel } = await import('./ContentDetail');
 
 const apiFetch = vi.fn() as never;
@@ -93,6 +94,31 @@ describe('ContentCrosspostPanel', () => {
     await waitFor(() => expect(within(row('hashnode')).getByRole('button', { name: /add link/i })).toBeEnabled());
     expect(within(row('dev')).getByRole('button', { name: /add link/i })).toBeInTheDocument();
     expect(within(row('medium')).getByRole('button', { name: /add link/i })).toBeInTheDocument();
+  });
+
+  // Hashnode's API needs a paid plan, so the hand path must not depend on setup.
+  it('prepares a Hashnode copy to paste, with a link to the editor', async () => {
+    (getCrosspostCopy as ReturnType<typeof vi.fn>).mockResolvedValue({
+      content_id: 'C1', platform: 'hashnode', title: 'Hi', subtitle: null, body: '# rewritten',
+      tags: ['aws', 'serverless'], canonical_url: 'https://me.dev/blog/hi/', cover_image: null,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel();
+
+    expect(within(row('dev')).queryByRole('button', { name: /copy for/i })).not.toBeInTheDocument();
+    const open = await within(row('hashnode')).findByRole('button', { name: /copy for hashnode/i });
+    await userEvent.click(open);
+
+    expect(getCrosspostCopy).toHaveBeenCalledWith(apiFetch, 'C1', 'hashnode');
+    const editor = await within(row('hashnode')).findByRole('link', { name: /open hashnode editor/i });
+    expect(editor).toHaveAttribute('href', 'https://hn.new');
+    expect(within(row('hashnode')).getByText(/aws, serverless/)).toBeInTheDocument();
+
+    await userEvent.click(within(row('hashnode')).getByRole('button', { name: 'Copy post' }));
+    expect(writeText).toHaveBeenCalledWith('# rewritten');
+    await userEvent.click(within(row('hashnode')).getByRole('button', { name: /copy original url/i }));
+    expect(writeText).toHaveBeenCalledWith('https://me.dev/blog/hi/');
   });
 
   it('shows a posted copy as a link and offers nothing else for it', async () => {

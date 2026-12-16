@@ -10,6 +10,7 @@ import type {
   ContentPublishVariant,
   ContentStatsSnapshot,
   ContentType,
+  CrosspostHandCopy,
   CreateContentParams,
   CrosspostPlatform,
   UpdateContentParams,
@@ -152,6 +153,15 @@ export async function crosspostContent(
   platforms: string[],
 ): Promise<{ content_id: string; results: CrosspostContentResult[] }> {
   return apiFetch(`/content/${contentId}/crosspost`, { method: 'POST', body: { platforms } });
+}
+
+// One platform's version of a piece, for posting by hand. Read-only.
+export async function getCrosspostCopy(
+  apiFetch: ApiFetch,
+  contentId: string,
+  platform: CrosspostPlatform,
+): Promise<CrosspostHandCopy> {
+  return apiFetch<CrosspostHandCopy>(`/content/${contentId}/crosspost/${platform}`);
 }
 
 // --- RAG Q&A -----------------------------------------------------------------

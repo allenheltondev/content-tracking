@@ -18,10 +18,12 @@ import {
 import {
   CROSSPOST_PLATFORM_LABELS,
   CROSSPOST_SETTINGS_KEY,
+  CROSSPOST_EDITOR_URLS,
   crosspostSetupPath,
   getCrosspostSettings,
 } from '../api/crosspostSettings';
 import { createVoiceSample } from '../api/voice';
+import CrosspostHandCopy from '../components/CrosspostHandCopy';
 import ContentNarration from '../components/ContentNarration';
 import ContentProgress from '../components/ContentProgress';
 import type { ContentTab } from '../lib/contentProgress';
@@ -541,8 +543,10 @@ function CrosspostRow({
   const queryClient = useQueryClient();
   const label = CROSSPOST_PLATFORM_LABELS[platform];
   const [addingLink, setAddingLink] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const byHand = Boolean(CROSSPOST_EDITOR_URLS[platform]);
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['content', contentId, 'analytics'] });
@@ -589,6 +593,17 @@ function CrosspostRow({
                 {busy ? 'Posting…' : 'Cross-post for me'}
               </button>
             )}
+            {byHand && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setCopying((v) => !v)}
+                disabled={busy}
+                aria-expanded={copying}
+              >
+                {copying ? 'Hide copy' : `Copy for ${label}`}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -604,6 +619,10 @@ function CrosspostRow({
 
       {!postedUrl && platform === 'medium' && readiness?.ready && (
         <p className="text-xs text-muted-foreground">Medium copies arrive as drafts. You publish them from Medium.</p>
+      )}
+
+      {copying && !postedUrl && (
+        <CrosspostHandCopy apiFetch={apiFetch} contentId={contentId} platform={platform} />
       )}
 
       {addingLink && !postedUrl && (

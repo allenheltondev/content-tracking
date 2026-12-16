@@ -68,6 +68,7 @@ Write keys reach these REST endpoints (a read key gets `403`):
 | `POST /content` | Register any published content item |
 | `POST /content/{contentId}/publish` | Record a publish variant (per platform) |
 | `POST /content/{contentId}/crosspost` | Cross-post to dev.to / Medium / Hashnode |
+| `GET /content/{contentId}/crosspost/{platform}` | One platform's copy, for posting by hand |
 | `POST /mcp` | MCP tools for full campaign management. See [mcp-server.md](mcp-server.md). |
 
 Every other route still requires dashboard sign-in. Through the MCP tools a
@@ -1132,6 +1133,16 @@ published are skipped. Returns
 Each platform needs its credentials set up first. See
 [`GET /settings/crosspost`](#get-settingscrosspost) for what a platform is
 missing. A platform that isn't set up comes back as `failed` with the reason.
+
+### GET /content/{contentId}/crosspost/{platform}
+
+The copy of a piece as `dev`, `medium` or `hashnode` would receive it, for
+posting by hand. Links to your other posts point at their copies on that
+platform, tags are shaped for it, and `canonical_url` is absolute. Nothing is
+published and the platform is not called, so it needs no platform credentials.
+Returns
+`{ content_id, platform, title, subtitle, body, tags[], canonical_url, cover_image }`.
+After posting, record the live URL with `POST /content/{contentId}/publish`.
 
 ---
 

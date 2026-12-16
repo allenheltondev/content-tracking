@@ -76,3 +76,33 @@ export async function crosspostContent({ tenantId, content, platforms }) {
 
   return results;
 }
+
+// The copy of a piece as a platform would receive it, for an author who posts
+// it by hand: the same link rewriting, tags and canonical URL the automatic
+// path sends, with no credentials and no call to the platform. Lets a platform
+// with no usable API (Hashnode without a Pro plan) stay a paste and a publish.
+export async function buildCrosspostCopy({ tenantId, content, platform }) {
+  const [tenant, catalogPage] = await Promise.all([
+    getTenant(tenantId),
+    listContentByTenant(tenantId, { limit: 1000 }),
+  ]);
+  const baseUrl = tenant?.canonicalBaseUrl;
+  const canonical = absolutizeCanonical(content.canonicalUrl, baseUrl);
+  const publishable = { ...content, canonicalUrl: canonical ?? undefined };
+  const { body, tags } = transformBlogForPlatform({
+    blog: publishable,
+    catalog: catalogPage.items ?? [],
+    platform,
+    baseUrl,
+  });
+
+  return {
+    platform,
+    title: content.title ?? null,
+    subtitle: content.description ?? null,
+    body,
+    tags,
+    canonicalUrl: canonical ?? null,
+    coverImage: content.image ?? null,
+  };
+}

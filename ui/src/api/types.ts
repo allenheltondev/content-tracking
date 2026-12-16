@@ -1122,6 +1122,18 @@ export interface ContentStatsSnapshot {
   captured_at: string | null;
 }
 
+// A piece as one cross-post platform would receive it, for posting by hand.
+export interface CrosspostHandCopy {
+  content_id: string;
+  platform: CrosspostPlatform;
+  title: string | null;
+  subtitle: string | null;
+  body: string;
+  tags: string[];
+  canonical_url: string | null;
+  cover_image: string | null;
+}
+
 export interface ContentAnalyticsResponse {
   content_id: string;
   publish_variants: ContentPublishVariant[];

@@ -1,4 +1,5 @@
-import { BadRequestError } from "../services/errors.mjs";
+import { BadRequestError } from "../services/errors.mjs";
+
 import { CAMPAIGN_ID_RE } from "./common.mjs";
 
 // Validation + formatting for the Blog entity. Request/response bodies are
@@ -183,6 +184,28 @@ const STAGGER_DAYS_MAX = 30;
 // ExecutionTimeout (30 days in template.yaml); cap the span below it with
 // headroom so an accepted schedule can't time out before the last publish.
 const MAX_TOTAL_STAGGER_DAYS = 28;
+
+// Validates the :platform path segment of the cross-post copy route.
+export function validateCrosspostPlatform(platform) {
+  if (!PLATFORMS.includes(platform)) {
+    throw new BadRequestError(`platform must be one of ${PLATFORMS.join(", ")}`);
+  }
+  return platform;
+}
+
+// Shapes a hand-post copy (see buildCrosspostCopy) for the response.
+export function formatCrosspostCopy(contentId, copy) {
+  return {
+    content_id: contentId,
+    platform: copy.platform,
+    title: copy.title,
+    subtitle: copy.subtitle,
+    body: copy.body,
+    tags: copy.tags,
+    canonical_url: copy.canonicalUrl,
+    cover_image: copy.coverImage,
+  };
+}
 
 // Validates POST /blogs/{id}/crosspost. Returns { platforms, staggerDays }.
 // staggerDays (optional) spaces the platforms apart; absent = all immediate.

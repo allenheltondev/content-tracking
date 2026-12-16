@@ -15,9 +15,9 @@ import {
   updateContent,
 } from "../domain/content.mjs";
 import { createCampaign, findCampaign } from "../domain/campaign.mjs";
-import { crosspostContent } from "../services/content-crosspost.mjs";
+import { buildCrosspostCopy, crosspostContent } from "../services/content-crosspost.mjs";
 import { CROSSPOST_PLATFORM_KEYS } from "../services/crosspost-readiness.mjs";
-import { validateCrosspostRequest } from "../validation/blog.mjs";
+import { formatCrosspostCopy, validateCrosspostPlatform, validateCrosspostRequest } from "../validation/blog.mjs";
 import { requireCampaignId } from "../validation/common.mjs";
 import { requireContentReaderTenantId, requirePublisherTenantId, requireTenantId } from "../services/identity.mjs";
 import { withIdempotency } from "../services/idempotency.mjs";
@@ -334,6 +334,16 @@ export function registerContentRoutes(app) {
 
     return jsonResponse(200, { content_id: contentId, results });
   }));
+
+  // The copy of a piece as one platform would receive it, for posting by hand.
+  // Read-only: nothing is published and no platform is called.
+  app.get("/content/:contentId/crosspost/:platform", async ({ event, params }) => {
+    const tenantId = requireTenantId(event);
+    const platform = validateCrosspostPlatform(params.platform);
+    const content = await getContent(tenantId, params.contentId);
+    const copy = await buildCrosspostCopy({ tenantId, content, platform });
+    return jsonResponse(200, formatCrosspostCopy(params.contentId, copy));
+  });
 
   // Combined analytics read: where the piece is published plus its per-platform
   // daily metric series, so the content detail page can chart performance.

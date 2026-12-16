@@ -24,6 +24,14 @@ export const CROSSPOST_PLATFORM_LABELS: Record<CrosspostPlatform, string> = {
   hashnode: 'Hashnode',
 };
 
+// The platform's own page for starting a new post, for copies posted by hand.
+// hn.new is Hashnode's shortcut to a new draft; it opens in whichever
+// publication the author last wrote in. Only platforms listed here offer the
+// copy-and-paste path.
+export const CROSSPOST_EDITOR_URLS: Partial<Record<CrosspostPlatform, string>> = {
+  hashnode: 'https://hn.new',
+};
+
 // Where the Settings card for a platform lives. The content page links here
 // with `from` set so the card can offer a way back to the post.
 export function crosspostSetupPath(platform: CrosspostPlatform, from?: string): string {

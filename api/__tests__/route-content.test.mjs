@@ -333,6 +333,37 @@ describe("content publishing + analytics routes", () => {
   });
 });
 
+describe("GET /content/:contentId/crosspost/:platform", () => {
+  const run = (platform) => routes["GET /content/:contentId/crosspost/:platform"](ctx({ params: { contentId: "C1", platform } }));
+
+  test("returns the platform's copy without publishing", async () => {
+    getContent.mockResolvedValue({ contentId: "C1", title: "T", description: "D", contentMarkdown: "b", canonicalUrl: "/blog/t/" });
+    getTenant.mockResolvedValue({ canonicalBaseUrl: "https://me.dev", platforms: {} });
+    listContentByTenant.mockResolvedValue({ items: [] });
+    transformBlogForPlatform.mockReturnValue({ body: "rewritten", tags: ["aws"] });
+    getAdapter.mockClear();
+
+    const res = await run("hashnode");
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({
+      content_id: "C1",
+      platform: "hashnode",
+      title: "T",
+      subtitle: "D",
+      body: "rewritten",
+      tags: ["aws"],
+      canonical_url: "https://me.dev/blog/t/",
+      cover_image: null,
+    });
+    expect(getAdapter).not.toHaveBeenCalled();
+  });
+
+  test("rejects a platform that isn't a cross-post target", async () => {
+    await expect(run("linkedin")).rejects.toThrow("platform must be one of");
+  });
+});
+
 describe("POST /content/:contentId/crosspost", () => {
   const run = (body, params = { contentId: "C1" }) => routes["POST /content/:contentId/crosspost"](ctx({ params, body }));
 
