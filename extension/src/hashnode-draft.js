@@ -44,6 +44,35 @@ export function isHashnodeAppUrl(url) {
 
 export const draftKey = (tabId) => `hashnode_draft_${tabId}`;
 
+// Opens the new-draft tab and leaves the draft waiting for it. `api` is the
+// `chrome` object, passed in so the ordering below can be tested.
+export async function startHashnodeDraft(api, draft, now = Date.now()) {
+  const tab = await api.tabs.create({ url: HASHNODE_NEW_DRAFT_URL, active: true });
+  await api.storage.session.set({ [draftKey(tab.id)]: { draft, at: now } });
+  // The tab can finish loading before the draft is stored. Its "complete"
+  // event then found nothing, and there may never be another, so look at where
+  // the tab is now. The filler ignores a second call in the same page.
+  const current = await api.tabs.get(tab.id).catch(() => null);
+  if (current?.status === "complete") await fillPendingHashnodeDraft(api, tab.id, current.url, now);
+  return tab.id;
+}
+
+// Fills the tab if a draft is waiting for it and it is showing Hashnode.
+// Called on every completed load of any tab, and once after the draft is stored.
+export async function fillPendingHashnodeDraft(api, tabId, url, now = Date.now()) {
+  const key = draftKey(tabId);
+  const pending = (await api.storage.session.get(key))[key];
+  if (!pending) return false;
+  if (now - pending.at > DRAFT_TTL_MS) {
+    await api.storage.session.remove(key);
+    return false;
+  }
+  if (!isHashnodeAppUrl(url)) return false;
+  // Runs once per page load. A redirect to the real editor URL starts it again there.
+  await api.scripting.executeScript({ target: { tabId }, func: fillHashnodeDraft, args: [pending.draft] });
+  return true;
+}
+
 // Runs inside the Hashnode tab via chrome.scripting.executeScript, so it must
 // be self-contained: no imports, no references outside its own body.
 //

@@ -1,4 +1,88 @@
-import { draftKey, isHashnodeAppUrl, sanitizeDraft } from "../src/hashnode-draft.js";
+import {
+  DRAFT_TTL_MS,
+  draftKey,
+  fillHashnodeDraft,
+  fillPendingHashnodeDraft,
+  isHashnodeAppUrl,
+  sanitizeDraft,
+  startHashnodeDraft,
+} from "../src/hashnode-draft.js";
+
+// A stand-in for the parts of `chrome` the draft handoff uses. `onStored`
+// runs after the draft is stored, where the worker's own events would land.
+function fakeChrome({ tab = { id: 7, status: "loading", url: "https://hn.new/" } } = {}) {
+  const session = new Map();
+  const injected = [];
+  const api = {
+    tab,
+    injected,
+    session,
+    tabs: {
+      create: async () => ({ id: tab.id }),
+      get: async () => ({ ...api.tab }),
+    },
+    storage: {
+      session: {
+        set: async (entries) => { for (const [k, v] of Object.entries(entries)) session.set(k, v); },
+        get: async (key) => (session.has(key) ? { [key]: session.get(key) } : {}),
+        remove: async (key) => { session.delete(key); },
+      },
+    },
+    scripting: { executeScript: async (call) => { injected.push(call); } },
+  };
+  return api;
+}
+
+const DRAFT = { title: "Hi", subtitle: null, body: "b", tags: [], canonicalUrl: null };
+
+describe("startHashnodeDraft", () => {
+  test("stores the draft for its tab and waits for the editor to load", async () => {
+    const api = fakeChrome();
+    await startHashnodeDraft(api, DRAFT, 1000);
+
+    expect(api.session.get(draftKey(7))).toEqual({ draft: DRAFT, at: 1000 });
+    expect(api.injected).toEqual([]);
+
+    // The load completes later, as the worker's tab event reports it.
+    expect(await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/draft/abc", 2000)).toBe(true);
+    expect(api.injected).toEqual([{ target: { tabId: 7 }, func: fillHashnodeDraft, args: [DRAFT] }]);
+  });
+
+  // The "complete" event fired while the draft was still being stored and
+  // found nothing. Nothing else would ever fill the tab.
+  test("fills a tab that finished loading before the draft was stored", async () => {
+    const api = fakeChrome({ tab: { id: 7, status: "complete", url: "https://hashnode.com/draft/abc" } });
+    expect(await fillPendingHashnodeDraft(api, 7, api.tab.url, 900)).toBe(false);
+
+    await startHashnodeDraft(api, DRAFT, 1000);
+
+    expect(api.injected).toHaveLength(1);
+    expect(api.injected[0].args).toEqual([DRAFT]);
+  });
+
+  test("does not fill a tab that finished somewhere other than Hashnode", async () => {
+    const api = fakeChrome({ tab: { id: 7, status: "complete", url: "https://example.com/" } });
+    await startHashnodeDraft(api, DRAFT, 1000);
+    expect(api.injected).toEqual([]);
+    expect(api.session.has(draftKey(7))).toBe(true);
+  });
+});
+
+describe("fillPendingHashnodeDraft", () => {
+  test("ignores a tab with no draft waiting", async () => {
+    const api = fakeChrome();
+    expect(await fillPendingHashnodeDraft(api, 3, "https://hashnode.com/draft/abc")).toBe(false);
+    expect(api.injected).toEqual([]);
+  });
+
+  test("drops a draft that waited too long", async () => {
+    const api = fakeChrome();
+    await startHashnodeDraft(api, DRAFT, 1000);
+    expect(await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/draft/abc", 1000 + DRAFT_TTL_MS + 1)).toBe(false);
+    expect(api.injected).toEqual([]);
+    expect(api.session.has(draftKey(7))).toBe(false);
+  });
+});
 
 describe("sanitizeDraft", () => {
   test("keeps the fields the filler uses", () => {

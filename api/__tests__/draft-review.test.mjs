@@ -13,9 +13,25 @@ let content;
 let socials;
 const social = (index = 0) => [...socials.values()].filter(p => p.text !== undefined)[index];
 let beforeCommit;
+let pageSize;
+
+// A condition of ANDed attribute_exists / attribute_not_exists / equality
+// terms, evaluated the way DynamoDB would against the stored record.
+function holds(op, stored) {
+  if (!stored) return false;
+  const attr = (name) => (op.ExpressionAttributeNames?.[name] ?? name);
+  return op.ConditionExpression.split(" AND ").every((term) => {
+    let m;
+    if ((m = /^attribute_exists\((.+)\)$/.exec(term))) return stored[attr(m[1])] !== undefined;
+    if ((m = /^attribute_not_exists\((.+)\)$/.exec(term))) return stored[attr(m[1])] === undefined;
+    if ((m = /^(\S+) = (\S+)$/.exec(term))) return stored[attr(m[1])] === op.ExpressionAttributeValues[m[2]];
+    throw new Error(`unhandled condition term: ${term}`);
+  });
+}
 
 beforeEach(() => {
   beforeCommit = null;
+  pageSize = 0;
   row = { revision: 1, token: guest.token, expires: Date.now() + 60000, threads: [], posts: [] };
   content = { campaignId: "C", contentMarkdown: "one two one", updatedAt: "v1" };
   socials = new Map();
@@ -39,7 +55,7 @@ beforeEach(() => {
       const posts = input.TransactItems.slice(3).map(item => Object.values(item)[0]);
       for (const op of posts) {
         const stored = socials.get(op.Key?.sk ?? op.Item.sk);
-        const met = op.Item ? !stored : stored && stored.text === op.ExpressionAttributeValues[":loaded"];
+        const met = op.Item ? !stored : holds(op, stored);
         if (!met) throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException" });
       }
       for (const item of input.TransactItems.slice(3)) {
@@ -62,7 +78,11 @@ beforeEach(() => {
     }
     if (input.KeyConditionExpression) {
       expect(input.ConsistentRead).toBe(true);
-      return { Items: structuredClone([...socials.values()]) };
+      const all = structuredClone([...socials.values()]);
+      if (!pageSize) return { Items: all };
+      const from = input.ExclusiveStartKey?.index ?? 0;
+      const next = from + pageSize;
+      return { Items: all.slice(from, next), ...(next < all.length && { LastEvaluatedKey: { index: next } }) };
     }
     if (input.UpdateExpression) {
       // The acknowledge write: its two conditional forms, as DynamoDB applies them.
@@ -246,6 +266,56 @@ test("feedback is refused when a social post's wording changed elsewhere meanwhi
   socials.get("SOCIALPOST#01A").text = "one two one, rewritten";
   await feedback("comment", 1);
   expect(row.threads).toHaveLength(1);
+});
+
+// Promotion can add the URL between the review's read and its delete.
+test("a draft marked live meanwhile is not deleted from the review", async () => {
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", platform: "twitter", text: "one two one" });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").url = "https://x.com/a/status/1"; };
+  await expect(changeReview(owner, { action: "deletePost", revision: 1, draftId: "01A" })).rejects.toMatchObject({ statusCode: 409 });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ url: "https://x.com/a/status/1", text: "one two one" });
+  // Tried again, it is a live post: the record stays and only its wording goes.
+  await changeReview(owner, { action: "deletePost", revision: 1, draftId: "01A" });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ url: "https://x.com/a/status/1" });
+  expect(socials.get("SOCIALPOST#01A")).not.toHaveProperty("text");
+});
+
+// The version an approval is tied to covers the title shown, and a missing
+// title is shown as the platform's name.
+test("feedback is refused when only a social post's title or platform changed meanwhile", async () => {
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", platform: "twitter", text: "one two one" });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").title = "Launch thread"; };
+  await expect(feedback("comment", 1)).rejects.toMatchObject({ statusCode: 409 });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").platform = "linkedin"; };
+  await expect(feedback("comment", 1)).rejects.toMatchObject({ statusCode: 409 });
+  // An owner edit loaded before a title change does not write over it.
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").title = "Renamed"; };
+  await expect(changeReview(owner, { action: "post", revision: 1, draftId: "01A", title: "Launch thread", text: "edited" }))
+    .rejects.toMatchObject({ statusCode: 409 });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ title: "Renamed", text: "one two one" });
+  expect(row.threads).toEqual([]);
+});
+
+// A page ends at 1 MB read, so a draft can sit past the first page.
+test("a draft on a later page keeps its feedback when the review is saved", async () => {
+  for (const id of ["01A", "01B", "01C"]) {
+    socials.set(`SOCIALPOST#${id}`, { pk: "CAMPAIGN#C", sk: `SOCIALPOST#${id}`, entity: "SocialPost", postId: id, platform: "twitter", text: "one two one" });
+  }
+  pageSize = 1;
+  await feedback("comment", 3);
+  await feedback("comment");
+  expect(row.threads.map(t => t.draftId).sort()).toEqual(["01C", "P"]);
+  expect((await readReview(guest)).drafts.map(d => d.id)).toEqual(["P", "01A", "01B", "01C"]);
+});
+
+// Only posts the save touches or holds feedback on join the transaction.
+test("posts with no feedback and no change are left out of the transaction", async () => {
+  for (const id of ["01A", "01B", "01C"]) {
+    socials.set(`SOCIALPOST#${id}`, { pk: "CAMPAIGN#C", sk: `SOCIALPOST#${id}`, entity: "SocialPost", postId: id, platform: "twitter", text: "one two one" });
+  }
+  await feedback("comment", 2);
+  const items = send.mock.calls.map(([c]) => c.input.TransactItems).filter(Boolean).at(-1);
+  expect(items.slice(3).map(i => Object.values(i)[0].Key.sk)).toEqual(["SOCIALPOST#01B"]);
 });
 
 test("removing a live post from the review keeps its record and takes only its wording", async () => {

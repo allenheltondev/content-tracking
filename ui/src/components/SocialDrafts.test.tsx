@@ -88,6 +88,19 @@ describe('SocialDrafts', () => {
     await waitFor(() => expect(updateSocialPost).toHaveBeenCalledWith(expect.anything(), 'K1', 'P1', { text: 'Launch week.' }));
   });
 
+  // The campaign refetched after a sponsor's suggestion was accepted elsewhere.
+  it('opens the editor on the wording as it reads now, after it changed underneath', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (text: string): ReactElement => (
+      <QueryClientProvider client={qc}><MemoryRouter><SocialDrafts campaignId="K1" drafts={[draft({ text })]} /></MemoryRouter></QueryClientProvider>
+    );
+    const { rerender } = render(tree('Launch day.'));
+    rerender(tree('Launch day, as the sponsor asked.'));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByLabelText('LinkedIn draft')).toHaveValue('Launch day, as the sponsor asked.');
+  });
+
   it('shows why a change failed and keeps the draft', async () => {
     vi.mocked(updateSocialPost).mockRejectedValueOnce(new Error('Campaign not found'));
     wrap(<SocialDrafts campaignId="K1" drafts={[draft()]} />);

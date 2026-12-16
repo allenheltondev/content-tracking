@@ -77,19 +77,29 @@ export async function listSocialPosts(campaignId, { drafts = false, consistent =
   // begins_with(sk, "SOCIALPOST#") also matches per-day snapshot rows
   // (sk = SOCIALPOST#{postId}#SNAPSHOT#{date}), so filter to the post
   // entity to keep snapshots out of post listings.
-  const result = await ddb.send(new QueryCommand({
-    TableName: TABLE_NAME,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-    ConsistentRead: consistent,
-    FilterExpression: "#entity = :entity",
-    ExpressionAttributeNames: { "#entity": "entity" },
-    ExpressionAttributeValues: {
-      ":pk": `CAMPAIGN#${campaignId}`,
-      ":prefix": "SOCIALPOST#",
-      ":entity": "SocialPost",
-    },
-  }));
-  const items = result.Items ?? [];
+  //
+  // Every page is read. A page ends at 1 MB of rows read, before the filter,
+  // so a long-running campaign's snapshots can push posts onto later pages,
+  // and callers (the draft review above all) treat this list as complete.
+  const items = [];
+  let ExclusiveStartKey;
+  do {
+    const result = await ddb.send(new QueryCommand({
+      TableName: TABLE_NAME,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ConsistentRead: consistent,
+      FilterExpression: "#entity = :entity",
+      ExpressionAttributeNames: { "#entity": "entity" },
+      ExpressionAttributeValues: {
+        ":pk": `CAMPAIGN#${campaignId}`,
+        ":prefix": "SOCIALPOST#",
+        ":entity": "SocialPost",
+      },
+      ExclusiveStartKey,
+    }));
+    items.push(...(result.Items ?? []));
+    ExclusiveStartKey = result.LastEvaluatedKey;
+  } while (ExclusiveStartKey);
   return drafts ? items : items.filter(isLiveSocialPost);
 }
 

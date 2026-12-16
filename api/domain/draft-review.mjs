@@ -125,12 +125,40 @@ export async function loadReview(campaignId, owner, token) {
 // leaves the revision alone. The same request is safe to apply again on top.
 export class AcknowledgedMeanwhile extends ConflictError {}
 
+// A transaction holds at most 100 actions. Three are the review, the campaign
+// and the content.
+const MAX_SOCIAL_WRITES = 97;
+
+// The condition that a social post still reads as it did when the review
+// loaded it. Title and platform are part of it because the version feedback
+// is tied to hashes the shown title, and a missing title falls back to the
+// platform's name. `url` adds whether it was live, for a write that depends on it.
+function asLoaded(stored, { url = false } = {}) {
+  const names = { "#text": "text" };
+  const values = { ":loaded": stored.text };
+  const parts = ["attribute_exists(sk)", "#text = :loaded"];
+  for (const field of ["title", "platform"]) {
+    names[`#${field}`] = field;
+    if (stored[field] === undefined) parts.push(`attribute_not_exists(#${field})`);
+    else {
+      parts.push(`#${field} = :loaded_${field}`);
+      values[`:loaded_${field}`] = stored[field];
+    }
+  }
+  if (url) {
+    names["#url"] = "url";
+    parts.push(stored.url ? "attribute_exists(#url)" : "attribute_not_exists(#url)");
+  }
+  return { ConditionExpression: parts.join(" AND "), ExpressionAttributeNames: names, ExpressionAttributeValues: values };
+}
+
 // The social post records this save changes, written in the same transaction
-// as the review. Every post the review showed is also checked to still read
-// as it did, so feedback is never saved against wording that changed
-// elsewhere meanwhile.
-function socialPostWrites(campaignId, posts, removedPosts, now) {
-  const unchanged = { ConditionExpression: "attribute_exists(sk) AND #text = :loaded", ExpressionAttributeNames: { "#text": "text" } };
+// as the review. A post the review changes, or holds feedback on, is also
+// checked to still read as it did, so feedback is never saved against wording
+// that changed elsewhere meanwhile. A post with no feedback and no change is
+// left out: nothing in the review depends on it.
+function socialPostWrites(campaignId, row, posts, removedPosts, now) {
+  const withFeedback = new Set([...(row.threads ?? []), ...(row.approvals ?? [])].map((f) => f.draftId));
   const writes = [];
   for (const post of posts) {
     const Key = socialPostKey(campaignId, post.id);
@@ -142,26 +170,32 @@ function socialPostWrites(campaignId, posts, removedPosts, now) {
       } });
       continue;
     }
-    const loaded = { ":loaded": post.stored.text };
+    const guard = { TableName: TABLE_NAME, Key, ...asLoaded(post.stored) };
     const titleChanged = post.title !== (post.stored.title ?? reviewPosts({}, [post.stored])[0].title);
     if (post.text === post.stored.text && !titleChanged) {
-      writes.push({ ConditionCheck: { TableName: TABLE_NAME, Key, ...unchanged, ExpressionAttributeValues: loaded } });
+      if (withFeedback.has(post.id)) writes.push({ ConditionCheck: guard });
       continue;
     }
     writes.push({ Update: {
-      TableName: TABLE_NAME, Key, ...unchanged,
-      UpdateExpression: `SET #text = :text, updatedAt = :now${titleChanged ? ", title = :title" : ""}`,
-      ExpressionAttributeValues: { ...loaded, ":text": post.text, ":now": now, ...(titleChanged && { ":title": post.title }) },
+      ...guard,
+      UpdateExpression: `SET #text = :text, updatedAt = :now${titleChanged ? ", #title = :title" : ""}`,
+      ExpressionAttributeValues: {
+        ...guard.ExpressionAttributeValues, ":text": post.text, ":now": now, ...(titleChanged && { ":title": post.title }),
+      },
     } });
   }
   for (const post of removedPosts) {
     if (!post.stored) continue;
-    const Key = socialPostKey(campaignId, post.id);
-    const guard = { TableName: TABLE_NAME, Key, ...unchanged, ExpressionAttributeValues: { ":loaded": post.stored.text } };
-    // A post that is already live keeps its record and its numbers. Only its wording leaves the review.
+    // Whether the record goes or only its wording depends on whether it was
+    // live when loaded, so that is part of the condition: a draft marked live
+    // meanwhile must not be deleted with its numbers.
+    const guard = { TableName: TABLE_NAME, Key: socialPostKey(campaignId, post.id), ...asLoaded(post.stored, { url: true }) };
     writes.push(post.stored.url
-      ? { Update: { ...guard, UpdateExpression: "REMOVE #text, title SET updatedAt = :now", ExpressionAttributeValues: { ...guard.ExpressionAttributeValues, ":now": now } } }
+      ? { Update: { ...guard, UpdateExpression: "REMOVE #text, #title SET updatedAt = :now", ExpressionAttributeValues: { ...guard.ExpressionAttributeValues, ":now": now } } }
       : { Delete: guard });
+  }
+  if (writes.length > MAX_SOCIAL_WRITES) {
+    throw new ConflictError("Too many social drafts changed at once. Remove some drafts from the review and try again.");
   }
   return writes;
 }
@@ -200,7 +234,7 @@ export async function saveReview({ row, tenantId, campaignId, contentId, content
   } else {
     writes.push({ ConditionCheck: guard });
   }
-  writes.push(...socialPostWrites(campaignId, posts, removedPosts, row.updatedAt));
+  writes.push(...socialPostWrites(campaignId, row, posts, removedPosts, row.updatedAt));
   try {
     await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
   } catch (err) {

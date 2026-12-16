@@ -129,7 +129,13 @@ function DraftRow({ campaignId, draft }: { campaignId: string; draft: SocialDraf
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy || url.trim().length === 0} onClick={markLive}>
             {busy ? 'Saving…' : 'Mark as live'}
           </button>
-          <button type="button" className="btn-link text-sm" disabled={busy} onClick={() => setEditing(true)}>
+          <button type="button" className="btn-link text-sm" disabled={busy} onClick={() => {
+              // Start from the wording as it reads now. It may have changed
+              // since this row mounted, for example an accepted suggestion.
+              setText(draft.text);
+              setEditing(true);
+            }}
+          >
             Edit
           </button>
           <button
