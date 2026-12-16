@@ -250,7 +250,34 @@
 
   obs.observe(document.body, OBSERVE_OPTS);
 
+  // ---- page bridge ----------------------------------------------------------
+  //
+  // The dashboard cannot call the extension directly, so it posts a message to
+  // its own window and this script relays it to the worker. The marker on
+  // <html> and the "ready" message tell the dashboard the extension is here.
+  // Only same-window, same-origin messages are relayed.
+
+  const BRIDGE = "booked:bridge";
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (!data || data.channel !== BRIDGE || data.direction !== "request") return;
+    if (data.type !== "hashnodeDraft") return;
+    const reply = (result) =>
+      window.postMessage({ channel: BRIDGE, direction: "response", id: data.id, result }, location.origin);
+    chrome.runtime
+      .sendMessage({ type: "booked:hashnodeDraft", draft: data.draft })
+      .then((result) => reply(result || { error: "The extension did not answer." }))
+      .catch(() => reply({ error: "Couldn't reach the extension. Reload this page and try again." }));
+  });
+
+  function announce() {
+    document.documentElement.setAttribute("data-booked-extension", chrome.runtime.getManifest().version);
+    window.postMessage({ channel: BRIDGE, direction: "ready" }, location.origin);
+  }
+
   function init() {
+    announce();
     safeMount();
     // In case the pairing dialog is already open when the script initializes.
     void maybeAutoPair();
