@@ -23,7 +23,7 @@ const { getTenant } = await import("../domain/tenant.mjs");
 const { listPublishVariants, putPublishVariant, setPlatformLink } = await import("../domain/content.mjs");
 const { getBlogCredentials } = await import("../services/blog-credentials.mjs");
 const { getAdapter } = await import("../services/blog-platforms/index.mjs");
-const { crosspostContent } = await import("../services/content-crosspost.mjs");
+const { buildCrosspostCopy, crosspostContent } = await import("../services/content-crosspost.mjs");
 
 const CONTENT = { contentId: "C1", title: "Hi", contentMarkdown: "# body", canonicalUrl: "/blog/hi/" };
 
@@ -67,6 +67,41 @@ describe("crosspostContent canonical handling", () => {
     });
 
     expect(publish.mock.calls[0][0].blog.canonicalUrl).toBe("https://elsewhere.dev/p/");
+  });
+});
+
+describe("buildCrosspostCopy", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test("returns the platform's version with an absolute canonical and calls no platform", async () => {
+    getTenant.mockResolvedValue({ canonicalBaseUrl: "https://example.com" });
+
+    const copy = await buildCrosspostCopy({
+      tenantId: "T1",
+      content: { ...CONTENT, description: "Sub", image: "https://example.com/c.png" },
+      platform: "hashnode",
+    });
+
+    expect(copy).toEqual({
+      platform: "hashnode",
+      title: "Hi",
+      subtitle: "Sub",
+      body: "# body",
+      tags: [],
+      canonicalUrl: "https://example.com/blog/hi/",
+      coverImage: "https://example.com/c.png",
+    });
+    expect(getAdapter).not.toHaveBeenCalled();
+    expect(getBlogCredentials).not.toHaveBeenCalled();
+  });
+
+  test("has no canonical when the base URL isn't configured", async () => {
+    getTenant.mockResolvedValue(null);
+
+    const copy = await buildCrosspostCopy({ tenantId: "T1", content: CONTENT, platform: "hashnode" });
+
+    expect(copy.canonicalUrl).toBeNull();
+    expect(copy.subtitle).toBeNull();
   });
 });
 

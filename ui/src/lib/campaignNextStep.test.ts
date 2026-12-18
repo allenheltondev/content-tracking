@@ -10,7 +10,7 @@ const unpaid = { amount: 500, currency: 'USD', paid: false, paid_at: null, invoi
 
 function bundle(
   campaign: Record<string, unknown> = {},
-  rest: Partial<Record<'brief' | 'draft' | 'social_posts' | 'content_posts', unknown>> = {},
+  rest: Partial<Record<'brief' | 'draft' | 'social_posts' | 'social_drafts' | 'content_posts', unknown>> = {},
 ): CampaignDetailResponse {
   return {
     campaign: { campaign_id: 'K1', name: 'Acme', status: 'active', deliverable_type: 'blog', ...campaign },
@@ -52,5 +52,14 @@ describe('campaignNextStep', () => {
     });
     expect(campaignNextStep(bundle({ ...live, status: 'monitoring' }, { social_posts: [{}] })).action?.tab).toBe('deal');
     expect(campaignNextStep(bundle({ status: 'completed', payout: { ...unpaid, paid: true } })).text).toBe('Delivered and paid.');
+  });
+
+  it('points at written drafts when nothing is live yet, and stops once a post is', () => {
+    const live = { blog_url: 'https://blog.example/p' };
+    const one = campaignNextStep(bundle(live, { social_drafts: [{}] }));
+    expect(one.text).toBe("The post is live. 1 social draft is written. Add each one's URL once it is posted.");
+    expect(one.action).toEqual({ label: 'Open drafts', tab: 'promotion' });
+    expect(campaignNextStep(bundle(live, { social_drafts: [{}, {}] })).text).toContain('2 social drafts are written');
+    expect(campaignNextStep(bundle(live, { social_drafts: [{}], social_posts: [{}] })).text).toBe('Live with 1 post tracked.');
   });
 });

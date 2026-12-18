@@ -20,6 +20,7 @@ jest.unstable_mockModule("../domain/link.mjs", () => ({
 const campaignDomain = await import("../domain/campaign.mjs");
 const linkDomain = await import("../domain/link.mjs");
 const {
+  updateSocialPost,
   createSocialPost,
   listSocialPosts,
   findSocialPost,
@@ -73,9 +74,10 @@ describe("domain/social-post", () => {
 
   describe("listSocialPosts", () => {
     test("queries the campaign partition with the SOCIALPOST prefix, filtering out snapshots", async () => {
-      mockSend.mockResolvedValueOnce({ Items: [{ postId: "P1" }] });
+      mockSend.mockResolvedValueOnce({ Items: [{ postId: "P1", url: "https://x.com/a/status/1" }, { postId: "P2", text: "a draft" }] });
       const items = await listSocialPosts("C1");
-      expect(items).toHaveLength(1);
+      // A post with no url is a draft: it has no engagement to measure.
+      expect(items.map((p) => p.postId)).toEqual(["P1"]);
       const input = mockSend.mock.calls[0][0].input;
       expect(input.ExpressionAttributeValues[":pk"]).toBe("CAMPAIGN#C1");
       expect(input.ExpressionAttributeValues[":prefix"]).toBe("SOCIALPOST#");
@@ -84,6 +86,80 @@ describe("domain/social-post", () => {
       expect(input.FilterExpression).toBe("#entity = :entity");
       expect(input.ExpressionAttributeNames["#entity"]).toBe("entity");
       expect(input.ExpressionAttributeValues[":entity"]).toBe("SocialPost");
+    });
+
+    test("returns drafts too when asked, with a consistent read on request", async () => {
+      mockSend.mockResolvedValueOnce({ Items: [{ postId: "P1", url: "https://x.com/a/status/1" }, { postId: "P2", text: "a draft" }] });
+      const items = await listSocialPosts("C1", { drafts: true, consistent: true });
+      expect(items.map((p) => p.postId)).toEqual(["P1", "P2"]);
+      expect(mockSend.mock.calls[0][0].input.ConsistentRead).toBe(true);
+    });
+  });
+
+  describe("createSocialPost drafts and updateSocialPost", () => {
+    test("a draft is stored with its wording and no url", async () => {
+      campaignDomain.findCampaign.mockResolvedValueOnce({ campaignId: "C1" });
+      mockSend.mockResolvedValueOnce({});
+      const item = await createSocialPost("C1", { text: "Launch day.", title: "Thread" });
+      expect(item).toMatchObject({ entity: "SocialPost", campaignId: "C1", text: "Launch day.", title: "Thread" });
+      expect(item).not.toHaveProperty("url");
+      expect(item).not.toHaveProperty("platform");
+    });
+
+    test("sets the given fields, removes the null ones, and requires the post to exist", async () => {
+      mockSend.mockResolvedValueOnce({ Attributes: { postId: "P1", url: "https://x.com/a/status/1" } });
+      const out = await updateSocialPost("C1", "P1", { url: "https://x.com/a/status/1", platform: "twitter", title: null });
+      expect(out.url).toBe("https://x.com/a/status/1");
+      const input = mockSend.mock.calls[0][0].input;
+      expect(input.Key).toEqual({ pk: "CAMPAIGN#C1", sk: "SOCIALPOST#P1" });
+      expect(input.UpdateExpression).toBe("SET #url = :url, #platform = :platform, #updatedAt = :updatedAt REMOVE #title");
+      expect(input.ExpressionAttributeValues).toMatchObject({ ":url": "https://x.com/a/status/1", ":platform": "twitter" });
+      expect(input.ExpressionAttributeValues).not.toHaveProperty(":title");
+      // A draft going live, or the same values sent again. Nothing else.
+      expect(input.ConditionExpression).toBe(
+        "attribute_exists(sk) AND (attribute_not_exists(#url) OR #url = :url) AND (attribute_not_exists(#url) OR #platform = :platform)",
+      );
+    });
+
+    // Its analytics and snapshots belong to the post it was measured as.
+    test("a measured live post cannot be pointed at a different url or platform", async () => {
+      const live = {
+        postId: "P1", platform: "twitter", url: "https://x.com/a/status/1",
+        analytics: { likes: 40 }, lastFetched: "2026-01-02T00:00:00.000Z",
+      };
+      const refused = Object.assign(new Error("x"), { name: "ConditionalCheckFailedException" });
+
+      mockSend.mockRejectedValueOnce(refused).mockResolvedValueOnce({ Item: live });
+      await expect(updateSocialPost("C1", "P1", { url: "https://x.com/a/status/2", platform: "twitter" }))
+        .rejects.toMatchObject({ statusCode: 409 });
+
+      mockSend.mockRejectedValueOnce(refused).mockResolvedValueOnce({ Item: live });
+      await expect(updateSocialPost("C1", "P1", { platform: "linkedin" })).rejects.toMatchObject({ statusCode: 409 });
+      expect(mockSend.mock.calls[2][0].input.ConditionExpression).toBe(
+        "attribute_exists(sk) AND (attribute_not_exists(#url) OR #platform = :platform)",
+      );
+    });
+
+    test("a live post's wording and notes can still change", async () => {
+      mockSend.mockResolvedValueOnce({ Attributes: { postId: "P1" } });
+      await updateSocialPost("C1", "P1", { text: "new wording", notes: null });
+      expect(mockSend.mock.calls[0][0].input.ConditionExpression).toBe("attribute_exists(sk)");
+    });
+
+    test("a url that names no platform is accepted only for a post that already has one", async () => {
+      mockSend.mockResolvedValueOnce({ Item: { postId: "P1", platform: "linkedin" } }).mockResolvedValueOnce({ Attributes: { postId: "P1" } });
+      await updateSocialPost("C1", "P1", { url: "https://example.com/p", needsPlatform: true });
+      expect(mockSend.mock.calls[1][0].input.ExpressionAttributeNames).not.toHaveProperty("#needsPlatform");
+
+      mockSend.mockResolvedValueOnce({ Item: { postId: "P1" } });
+      await expect(updateSocialPost("C1", "P1", { url: "https://example.com/p", needsPlatform: true })).rejects.toMatchObject({ statusCode: 400 });
+      mockSend.mockResolvedValueOnce({});
+      await expect(updateSocialPost("C1", "P1", { url: "https://example.com/p", needsPlatform: true })).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    test("a missing post is a NotFoundError", async () => {
+      mockSend.mockRejectedValueOnce(Object.assign(new Error("x"), { name: "ConditionalCheckFailedException" }));
+      await expect(updateSocialPost("C1", "P1", { text: "x" })).rejects.toMatchObject({ statusCode: 404 });
     });
   });
 
@@ -173,7 +249,7 @@ describe("domain/social-post", () => {
         { linkId: "L1", role: "cross_post", campaignId: "C1" },
         { linkId: "L2", role: "social_promo", campaignId: "C1" },
       ]);
-      mockSend.mockResolvedValueOnce({ Items: [{ postId: "P1", campaignId: "C1" }] });
+      mockSend.mockResolvedValueOnce({ Items: [{ postId: "P1", campaignId: "C1", url: "https://x.com/a/status/1" }, { postId: "D1", campaignId: "C1", text: "draft" }] });
 
       const out = await listMonitoringWorkingSet("t1");
       expect(campaignDomain.listCampaignsByStatus).toHaveBeenCalledWith("monitoring", "t1");
@@ -209,8 +285,8 @@ describe("domain/social-post", () => {
         { campaignId: "C2", name: "Two" },
       ]);
       mockSend
-        .mockResolvedValueOnce({ Items: [{ postId: "P1", campaignId: "C1" }] })
-        .mockResolvedValueOnce({ Items: [{ postId: "P2", campaignId: "C2" }] });
+        .mockResolvedValueOnce({ Items: [{ postId: "P1", campaignId: "C1", url: "https://x.com/a/status/1" }, { postId: "D1", campaignId: "C1", text: "draft" }] })
+        .mockResolvedValueOnce({ Items: [{ postId: "P2", campaignId: "C2", url: "https://x.com/a/status/2" }] });
 
       const rows = await listActiveCampaignSocialPosts();
       expect(rows).toHaveLength(2);

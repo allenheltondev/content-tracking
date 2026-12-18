@@ -3,6 +3,7 @@ import {
   formatSocialPost,
   validateAnalyticsUpdate,
   validateSocialPostCreate,
+  validateSocialPostUpdate,
 } from "../validation/social-post.mjs";
 
 describe("validation/social-post", () => {
@@ -51,6 +52,45 @@ describe("validation/social-post", () => {
         /could not infer platform/,
       );
     });
+
+    test("accepts a draft: wording with no url, and no platform needed yet", () => {
+      expect(validateSocialPostCreate({ text: "Launch day.", title: "Thread" })).toEqual({ text: "Launch day.", title: "Thread" });
+      expect(validateSocialPostCreate({ text: "Launch day.", platform: "linkedin" })).toEqual({ text: "Launch day.", platform: "linkedin" });
+    });
+
+    test("accepts wording together with the live url", () => {
+      expect(validateSocialPostCreate({ url: "https://x.com/a/status/1", text: "Launch day." }))
+        .toEqual({ url: "https://x.com/a/status/1", platform: "twitter", text: "Launch day." });
+    });
+
+    test("rejects a post with neither url nor text, and blank or oversized wording", () => {
+      expect(() => validateSocialPostCreate({ notes: "x" })).toThrow(/url or text is required/);
+      expect(() => validateSocialPostCreate({ text: "   " })).toThrow(/text must be/);
+      expect(() => validateSocialPostCreate({ text: "x".repeat(10001) })).toThrow(/text must be/);
+      expect(() => validateSocialPostCreate({ text: "ok", title: "x".repeat(101) })).toThrow(/title must be/);
+    });
+  });
+
+  describe("validateSocialPostUpdate", () => {
+    test("adding the url names the platform from it", () => {
+      expect(validateSocialPostUpdate({ url: "https://www.linkedin.com/posts/a" })).toEqual({ url: "https://www.linkedin.com/posts/a", platform: "linkedin" });
+    });
+
+    test("a url that names no platform is flagged for the route, unless a platform is given", () => {
+      expect(validateSocialPostUpdate({ url: "https://example.com/p" })).toEqual({ url: "https://example.com/p", needsPlatform: true });
+      expect(validateSocialPostUpdate({ url: "https://example.com/p", platform: "bluesky" })).toEqual({ url: "https://example.com/p", platform: "bluesky" });
+    });
+
+    test("null clears text, title and notes; the url cannot be cleared", () => {
+      expect(validateSocialPostUpdate({ text: null, title: null, notes: null })).toEqual({ text: null, title: null, notes: null });
+      expect(() => validateSocialPostUpdate({ url: null })).toThrow(/url is required/);
+    });
+
+    test("rejects an empty change and invalid values", () => {
+      expect(() => validateSocialPostUpdate({})).toThrow(/at least one/);
+      expect(() => validateSocialPostUpdate({ text: "" })).toThrow(/text must be/);
+      expect(() => validateSocialPostUpdate({ platform: "tiktok" })).toThrow(/platform must be one of/);
+    });
   });
 
   describe("validateAnalyticsUpdate", () => {
@@ -91,8 +131,11 @@ describe("validation/social-post", () => {
       expect(out).toEqual({
         campaign_id: "C1",
         post_id: "P1",
+        status: "live",
         platform: "twitter",
         url: "https://x.com/a/status/1",
+        title: null,
+        text: null,
         notes: null,
         analytics: null,
         last_fetched: null,
@@ -100,6 +143,11 @@ describe("validation/social-post", () => {
         created_at: "2026-05-27T00:00:00.000Z",
         updated_at: null,
       });
+    });
+
+    test("a post with no url is a draft", () => {
+      const out = formatSocialPost({ campaignId: "C1", postId: "P1", text: "Launch day.", createdAt: "2026-05-27T00:00:00.000Z" });
+      expect(out).toMatchObject({ status: "draft", url: null, platform: null, text: "Launch day.", title: null });
     });
   });
 });

@@ -4,6 +4,7 @@ import {
   formatSocialPost,
   validateAnalyticsUpdate,
   validateSocialPostCreate,
+  validateSocialPostUpdate,
 } from "../validation/social-post.mjs";
 import {
   createSocialPost,
@@ -11,6 +12,7 @@ import {
   listActiveCampaignSocialPosts,
   listSocialPostSnapshots,
   listSocialPosts,
+  updateSocialPost,
   updateSocialPostAnalytics,
 } from "../domain/social-post.mjs";
 import { assertCampaignOwned } from "../domain/campaign.mjs";
@@ -30,7 +32,9 @@ export function registerSocialPostRoutes(app) {
     const { campaignId } = params;
     const tenantId = requireTenantId(event);
     await assertCampaignOwned(campaignId, tenantId);
-    const items = await listSocialPosts(campaignId);
+    // ?drafts=true adds the posts that are written but not yet published.
+    const drafts = event.queryStringParameters?.drafts === "true";
+    const items = await listSocialPosts(campaignId, { drafts });
     return jsonResponse(200, {
       campaign_id: campaignId,
       social_posts: items
@@ -71,6 +75,15 @@ export function registerSocialPostRoutes(app) {
         recorded_at: s.recordedAt,
       })),
     });
+  });
+
+  // Edits a post's wording, or adds the live url that takes a draft live.
+  app.patch("/campaigns/:campaignId/social-posts/:postId", async ({ event, params }) => {
+    const { campaignId, postId } = params;
+    const tenantId = requireTenantId(event);
+    await assertCampaignOwned(campaignId, tenantId);
+    const fields = validateSocialPostUpdate(parseBody(event));
+    return jsonResponse(200, formatSocialPost(await updateSocialPost(campaignId, postId, fields)));
   });
 
   app.delete("/campaigns/:campaignId/social-posts/:postId", async ({ event, params }) => {

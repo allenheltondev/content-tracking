@@ -2,18 +2,39 @@ import { jest } from "@jest/globals";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 
 process.env.TABLE_NAME = "test-booked";
+process.env.ENVIRONMENT = "test";
 const { changeReview, readReview } = await import("../services/draft-review.mjs");
 const send = jest.spyOn(DynamoDBDocumentClient.prototype, "send");
 const owner = { campaignId: "C", owner: "T" };
 const guest = { campaignId: "C", token: "secret" };
 let row;
 let content;
+// The campaign's social post records, by sort key.
+let socials;
+const social = (index = 0) => [...socials.values()].filter(p => p.text !== undefined)[index];
 let beforeCommit;
+let pageSize;
+
+// A condition of ANDed attribute_exists / attribute_not_exists / equality
+// terms, evaluated the way DynamoDB would against the stored record.
+function holds(op, stored) {
+  if (!stored) return false;
+  const attr = (name) => (op.ExpressionAttributeNames?.[name] ?? name);
+  return op.ConditionExpression.split(" AND ").every((term) => {
+    let m;
+    if ((m = /^attribute_exists\((.+)\)$/.exec(term))) return stored[attr(m[1])] !== undefined;
+    if ((m = /^attribute_not_exists\((.+)\)$/.exec(term))) return stored[attr(m[1])] === undefined;
+    if ((m = /^(\S+) = (\S+)$/.exec(term))) return stored[attr(m[1])] === op.ExpressionAttributeValues[m[2]];
+    throw new Error(`unhandled condition term: ${term}`);
+  });
+}
 
 beforeEach(() => {
   beforeCommit = null;
+  pageSize = 0;
   row = { revision: 1, token: guest.token, expires: Date.now() + 60000, threads: [], posts: [] };
   content = { campaignId: "C", contentMarkdown: "one two one", updatedAt: "v1" };
+  socials = new Map();
   send.mockReset().mockImplementation(async ({ input }) => {
     if (input.TransactItems) {
       // Runs once, between a write's load and its commit.
@@ -30,10 +51,38 @@ beforeEach(() => {
       if (!sameRevision || !sameAck) {
         throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException" });
       }
+      // The social post records: every condition must hold before anything is written.
+      const posts = input.TransactItems.slice(3).map(item => Object.values(item)[0]);
+      for (const op of posts) {
+        const stored = socials.get(op.Key?.sk ?? op.Item.sk);
+        const met = op.Item ? !stored : holds(op, stored);
+        if (!met) throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException" });
+      }
+      for (const item of input.TransactItems.slice(3)) {
+        const [[kind, op]] = Object.entries(item);
+        if (kind === "Put") socials.set(op.Item.sk, op.Item);
+        if (kind === "Delete") socials.delete(op.Key.sk);
+        if (kind === "Update") {
+          const stored = socials.get(op.Key.sk);
+          if (op.UpdateExpression.startsWith("REMOVE")) { delete stored.text; delete stored.title; }
+          else {
+            stored.text = op.ExpressionAttributeValues[":text"];
+            if (":title" in op.ExpressionAttributeValues) stored.title = op.ExpressionAttributeValues[":title"];
+          }
+        }
+      }
       row = put.Item;
       const update = input.TransactItems[2].Update;
       if (update) content.contentMarkdown = update.ExpressionAttributeValues[":body"];
       return {};
+    }
+    if (input.KeyConditionExpression) {
+      expect(input.ConsistentRead).toBe(true);
+      const all = structuredClone([...socials.values()]);
+      if (!pageSize) return { Items: all };
+      const from = input.ExclusiveStartKey?.index ?? 0;
+      const next = from + pageSize;
+      return { Items: all.slice(from, next), ...(next < all.length && { LastEvaluatedKey: { index: next } }) };
     }
     if (input.UpdateExpression) {
       // The acknowledge write: its two conditional forms, as DynamoDB applies them.
@@ -95,7 +144,9 @@ test("social suggestions update only the social draft", async () => {
   await changeReview(owner, { action: "post", revision: 1, title: "X", text: "one two one" });
   const threadId = await feedback("suggest", 1);
   await changeReview(owner, { action: "accept", revision: 3, threadId });
-  expect(row.posts[0].text).toBe("one two three");
+  expect(social().text).toBe("one two three");
+  expect(row.posts).toEqual([]);
+  expect(content.contentMarkdown).toBe("one two one");
   expect(send.mock.lastCall[0].input.TransactItems[2]).toHaveProperty("ConditionCheck");
 });
 
@@ -180,8 +231,123 @@ test("deleting a social draft removes only its feedback", async () => {
   await changeReview(owner, { action: "post", revision: 1, title: "X", text: "one two one" });
   await feedback("comment");
   await feedback("comment", 1);
-  await changeReview(owner, { action: "deletePost", revision: 4, draftId: row.posts[0].id });
+  await changeReview(owner, { action: "deletePost", revision: 4, draftId: social().postId });
+  expect(socials.size).toBe(0);
+  expect(row.threads.map(t => t.draftId)).toEqual(["P"]);
+});
+
+test("a social draft is the campaign's social post record, from either side", async () => {
+  // Written on the campaign page, with no title: the review shows it under its platform.
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", platform: "linkedin", text: "one two one" });
+  // A post tracked by url alone has no wording to review.
+  socials.set("SOCIALPOST#01B", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01B", entity: "SocialPost", postId: "01B", platform: "twitter", url: "https://x.com/a/status/1" });
+  const { drafts } = await readReview(guest);
+  expect(drafts.map(d => [d.id, d.title, d.text])).toEqual([["P", undefined, "one two one"], ["01A", "LinkedIn", "one two one"]]);
+
+  // Written in the review: it becomes a record on the campaign.
+  await changeReview(owner, { action: "post", revision: 1, title: "Launch thread", text: "hello" });
+  const created = [...socials.values()].find(p => p.title === "Launch thread");
+  expect(created).toMatchObject({ entity: "SocialPost", campaignId: "C", text: "hello", pk: "CAMPAIGN#C" });
+  expect(created.sk).toBe(`SOCIALPOST#${created.postId}`);
+  expect(created).not.toHaveProperty("url");
+
+  // Editing it in the review changes the record and leaves its other fields alone.
+  await changeReview(owner, { action: "post", revision: 2, draftId: "01A", title: "LinkedIn", text: "edited" });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ text: "edited", platform: "linkedin" });
+  expect(socials.get("SOCIALPOST#01A")).not.toHaveProperty("title");
+});
+
+test("feedback is refused when a social post's wording changed elsewhere meanwhile", async () => {
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", text: "one two one" });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").text = "rewritten on the campaign page"; };
+  await expect(feedback("comment", 1)).rejects.toMatchObject({ statusCode: 409 });
+  expect(row.threads).toEqual([]);
+  // The reviewer refreshes and comments on the wording as it now stands.
+  socials.get("SOCIALPOST#01A").text = "one two one, rewritten";
+  await feedback("comment", 1);
+  expect(row.threads).toHaveLength(1);
+});
+
+// Promotion can add the URL between the review's read and its delete.
+test("a draft marked live meanwhile is not deleted from the review", async () => {
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", platform: "twitter", text: "one two one" });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").url = "https://x.com/a/status/1"; };
+  await expect(changeReview(owner, { action: "deletePost", revision: 1, draftId: "01A" })).rejects.toMatchObject({ statusCode: 409 });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ url: "https://x.com/a/status/1", text: "one two one" });
+  // Tried again, it is a live post: the record stays and only its wording goes.
+  await changeReview(owner, { action: "deletePost", revision: 1, draftId: "01A" });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ url: "https://x.com/a/status/1" });
+  expect(socials.get("SOCIALPOST#01A")).not.toHaveProperty("text");
+});
+
+// The version an approval is tied to covers the title shown, and a missing
+// title is shown as the platform's name.
+test("feedback is refused when only a social post's title or platform changed meanwhile", async () => {
+  socials.set("SOCIALPOST#01A", { pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", platform: "twitter", text: "one two one" });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").title = "Launch thread"; };
+  await expect(feedback("comment", 1)).rejects.toMatchObject({ statusCode: 409 });
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").platform = "linkedin"; };
+  await expect(feedback("comment", 1)).rejects.toMatchObject({ statusCode: 409 });
+  // An owner edit loaded before a title change does not write over it.
+  beforeCommit = async () => { socials.get("SOCIALPOST#01A").title = "Renamed"; };
+  await expect(changeReview(owner, { action: "post", revision: 1, draftId: "01A", title: "Launch thread", text: "edited" }))
+    .rejects.toMatchObject({ statusCode: 409 });
+  expect(socials.get("SOCIALPOST#01A")).toMatchObject({ title: "Renamed", text: "one two one" });
+  expect(row.threads).toEqual([]);
+});
+
+// A page ends at 1 MB read, so a draft can sit past the first page.
+test("a draft on a later page keeps its feedback when the review is saved", async () => {
+  for (const id of ["01A", "01B", "01C"]) {
+    socials.set(`SOCIALPOST#${id}`, { pk: "CAMPAIGN#C", sk: `SOCIALPOST#${id}`, entity: "SocialPost", postId: id, platform: "twitter", text: "one two one" });
+  }
+  pageSize = 1;
+  await feedback("comment", 3);
+  await feedback("comment");
+  expect(row.threads.map(t => t.draftId).sort()).toEqual(["01C", "P"]);
+  expect((await readReview(guest)).drafts.map(d => d.id)).toEqual(["P", "01A", "01B", "01C"]);
+});
+
+// Only posts the save touches or holds feedback on join the transaction.
+test("posts with no feedback and no change are left out of the transaction", async () => {
+  for (const id of ["01A", "01B", "01C"]) {
+    socials.set(`SOCIALPOST#${id}`, { pk: "CAMPAIGN#C", sk: `SOCIALPOST#${id}`, entity: "SocialPost", postId: id, platform: "twitter", text: "one two one" });
+  }
+  await feedback("comment", 2);
+  const items = send.mock.calls.map(([c]) => c.input.TransactItems).filter(Boolean).at(-1);
+  expect(items.slice(3).map(i => Object.values(i)[0].Key.sk)).toEqual(["SOCIALPOST#01B"]);
+});
+
+test("removing a live post from the review keeps its record and takes only its wording", async () => {
+  socials.set("SOCIALPOST#01A", {
+    pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", title: "Thread", text: "one two one",
+    url: "https://x.com/a/status/1", analytics: { likes: 3 },
+  });
+  await feedback("comment", 1);
+  await changeReview(owner, { action: "deletePost", revision: 2, draftId: "01A" });
+  expect(socials.get("SOCIALPOST#01A")).toEqual({
+    pk: "CAMPAIGN#C", sk: "SOCIALPOST#01A", entity: "SocialPost", postId: "01A", url: "https://x.com/a/status/1", analytics: { likes: 3 },
+  });
+  expect(row.threads).toEqual([]);
+  expect((await readReview(guest)).drafts).toHaveLength(1);
+});
+
+test("a draft the review held itself moves to a social post record on the next save, with its feedback", async () => {
+  row.posts = [{ id: "01OLD", title: "X", text: "one two one" }];
+  expect((await readReview(guest)).drafts.map(d => d.id)).toEqual(["P", "01OLD"]);
+  await feedback("comment", 1);
   expect(row.posts).toEqual([]);
+  expect(socials.get("SOCIALPOST#01OLD")).toMatchObject({ postId: "01OLD", campaignId: "C", title: "X", text: "one two one" });
+  const { drafts, threads } = await readReview(guest);
+  expect(drafts.map(d => d.id)).toEqual(["P", "01OLD"]);
+  expect(threads.map(t => t.draftId)).toEqual(["01OLD"]);
+});
+
+test("feedback on a social post that was deleted from the campaign is dropped on the next save", async () => {
+  await changeReview(owner, { action: "post", revision: 1, title: "X", text: "one two one" });
+  await feedback("comment", 1);
+  socials.clear();
+  await feedback("comment");
   expect(row.threads.map(t => t.draftId)).toEqual(["P"]);
 });
 

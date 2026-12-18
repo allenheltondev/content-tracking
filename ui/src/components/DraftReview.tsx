@@ -65,6 +65,8 @@ export default function DraftReview({ campaignId, token }: { campaignId: string;
       await reviewApi.change({ action, author, email, revision: review.revision, ...fields });
       await query.refetch();
       if (action === 'accept') await client.invalidateQueries({ queryKey: ['content', review.drafts[0].id] });
+      // A social draft is the campaign's own social post record.
+      if (!token) void client.invalidateQueries({ queryKey: ['campaign', campaignId], exact: true });
       // A reply or a decision can take the review off Home's attention list.
       if (!token) void client.invalidateQueries({ queryKey: ['draft-reviews'] });
       return true;

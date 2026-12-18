@@ -9,6 +9,7 @@ import {
   askContent,
   CROSSPOST_PLATFORMS,
   crosspostContent,
+  getCrosspostCopy,
   deleteContent,
   getContent,
   getContentAnalytics,
@@ -18,10 +19,12 @@ import {
 import {
   CROSSPOST_PLATFORM_LABELS,
   CROSSPOST_SETTINGS_KEY,
+  CROSSPOST_EDITOR_URLS,
   crosspostSetupPath,
   getCrosspostSettings,
 } from '../api/crosspostSettings';
 import { createVoiceSample } from '../api/voice';
+import CrosspostHandCopy from '../components/CrosspostHandCopy';
 import ContentNarration from '../components/ContentNarration';
 import ContentProgress from '../components/ContentProgress';
 import type { ContentTab } from '../lib/contentProgress';
@@ -43,6 +46,7 @@ import Markdown from '../components/MarkdownLazy';
 import Modal from '../components/Modal';
 import TabButton from '../components/TabButton';
 import ContentReview from '../components/review/ContentReview';
+import { openHashnodeDraft, useExtensionInstalled } from '../lib/extensionBridge';
 import { parseList } from '../lib/text';
 import { formatTimestamp } from '../lib/format';
 
@@ -541,8 +545,45 @@ function CrosspostRow({
   const queryClient = useQueryClient();
   const label = CROSSPOST_PLATFORM_LABELS[platform];
   const [addingLink, setAddingLink] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const byHand = Boolean(CROSSPOST_EDITOR_URLS[platform]);
+  const hasExtension = useExtensionInstalled();
+  const [opened, setOpened] = useState(false);
+
+  // Hashnode's API needs a paid plan, so with the extension installed the
+  // author's own browser does it: a new draft opens in a Hashnode tab, filled
+  // in. The post also goes to the clipboard in case the editor refuses it.
+  const openDraft = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    setOpened(false);
+    try {
+      const copy = await queryClient.fetchQuery({
+        queryKey: ['content', contentId, 'crosspost-copy', platform],
+        queryFn: () => getCrosspostCopy(apiFetch, contentId, platform),
+      });
+      try {
+        await navigator.clipboard.writeText(copy.body);
+      } catch {
+        // No clipboard here. The draft's own panel has a Copy post button.
+      }
+      const result = await openHashnodeDraft({
+        title: copy.title,
+        subtitle: copy.subtitle,
+        body: copy.body,
+        tags: copy.tags,
+        canonicalUrl: copy.canonical_url,
+      });
+      if (result.error) setError(result.error);
+      else setOpened(true);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['content', contentId, 'analytics'] });
@@ -589,6 +630,22 @@ function CrosspostRow({
                 {busy ? 'Posting…' : 'Cross-post for me'}
               </button>
             )}
+            {byHand && hasExtension && platform === 'hashnode' && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void openDraft()} disabled={busy || loading}>
+                {busy ? 'Opening…' : 'Open a filled-in draft'}
+              </button>
+            )}
+            {byHand && (
+              <button
+                type="button"
+                className={hasExtension ? 'btn btn-ghost btn-sm' : 'btn btn-secondary btn-sm'}
+                onClick={() => setCopying((v) => !v)}
+                disabled={busy}
+                aria-expanded={copying}
+              >
+                {copying ? 'Hide copy' : `Copy for ${label}`}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -604,6 +661,16 @@ function CrosspostRow({
 
       {!postedUrl && platform === 'medium' && readiness?.ready && (
         <p className="text-xs text-muted-foreground">Medium copies arrive as drafts. You publish them from Medium.</p>
+      )}
+
+      {opened && !postedUrl && (
+        <p className="text-xs text-muted-foreground">
+          The draft opened in a new tab. Publish it there, then use Add link to record where it lives.
+        </p>
+      )}
+
+      {copying && !postedUrl && (
+        <CrosspostHandCopy apiFetch={apiFetch} contentId={contentId} platform={platform} />
       )}
 
       {addingLink && !postedUrl && (

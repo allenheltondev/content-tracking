@@ -40,10 +40,13 @@ function shiftThreads(threads, accepted, draft, next) {
   }
 }
 
-function drafts({ row, content, contentId }) {
+// The campaign's piece of content first, then its social posts that have
+// wording. A social post is the campaign's own record (domain/social-post):
+// the review reads and edits its text, it does not keep a copy.
+function drafts({ content, contentId, posts }) {
   return [
     { id: contentId, title: content.title, text: content.contentMarkdown ?? "", primary: true },
-    ...row.posts,
+    ...posts.map(({ id, title, text, url }) => ({ id, title, text, url })),
   ].map(draft => ({
     ...draft, version: versionOf(draft.title, draft.text),
   }));
@@ -117,17 +120,19 @@ export function applyFeedback(state, body, owner) {
     return;
   }
   if (action === "deletePost") {
-    if (!row.posts.some(p => p.id === body.draftId)) throw new BadRequestError("Unknown social draft.");
-    row.posts = row.posts.filter(p => p.id !== body.draftId);
+    const removed = state.posts.find(p => p.id === body.draftId);
+    if (!removed) throw new BadRequestError("Unknown social draft.");
+    state.posts = state.posts.filter(p => p !== removed);
+    state.removedPosts.push(removed);
     row.threads = row.threads.filter(t => t.draftId !== body.draftId);
     row.approvals = (row.approvals ?? []).filter(a => a.draftId !== body.draftId);
     return;
   }
   if (action === "post") {
     const post = { title: reviewText(body.title, 100), text: reviewText(body.text, 10000) };
-    if (!body.draftId) row.posts.push({ ...post, id: ulid() });
+    if (!body.draftId) state.posts.push({ ...post, id: ulid(), url: null });
     else {
-      const current = row.posts.find(p => p.id === body.draftId);
+      const current = state.posts.find(p => p.id === body.draftId);
       if (!current) throw new BadRequestError("Unknown social draft.");
       Object.assign(current, post);
       reanchor(row.threads, drafts(state));
@@ -179,7 +184,7 @@ export function applyFeedback(state, body, owner) {
   thread.status = "accepted";
   shiftThreads(row.threads, thread, draft, next);
   if (draft.primary) return validateContentUpdate({ content_markdown: next }).contentMarkdown;
-  row.posts.find(p => p.id === draft.id).text = reviewText(next, 10000);
+  state.posts.find(p => p.id === draft.id).text = reviewText(next, 10000);
 }
 
 const FEEDBACK_VERBS = {
@@ -238,6 +243,8 @@ async function applyChange({ campaignId, owner, ownerEmail, token }, body) {
   if (replacement !== undefined) state.content.contentMarkdown = replacement;
   const versions = new Map(drafts(state).map(d => [d.id, d.version]));
   state.row.approvals = (state.row.approvals ?? []).filter(a => versions.get(a.draftId) === a.version);
+  // A social post deleted from the campaign takes its feedback with it.
+  state.row.threads = state.row.threads.filter(t => t.draftId === undefined || versions.has(t.draftId));
   trackAttention(state, body, owner);
   // Leave space for decisions and revocation even when public feedback fills the quota.
   const limit = !owner ? 240000 : ["post", "reply"].includes(body.action) ? 300000 : 380000;

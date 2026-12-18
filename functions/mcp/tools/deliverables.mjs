@@ -2,7 +2,7 @@ import { z } from "zod";
 import { assertCampaignOwned } from "../../../api/domain/campaign.mjs";
 import { createContentPost, deleteContentPost, updateContentPostAnalytics } from "../../../api/domain/content-post.mjs";
 import { createLink, deleteLink, updateLink } from "../../../api/domain/link.mjs";
-import { createSocialPost, deleteSocialPost, updateSocialPostAnalytics } from "../../../api/domain/social-post.mjs";
+import { createSocialPost, deleteSocialPost, updateSocialPost, updateSocialPostAnalytics } from "../../../api/domain/social-post.mjs";
 import { runOnce } from "../../../api/services/idempotency.mjs";
 import {
   VALID_CONTENT_PLATFORMS,
@@ -16,6 +16,7 @@ import {
   formatSocialPost,
   validateAnalyticsUpdate as validateSocialMetrics,
   validateSocialPostCreate,
+  validateSocialPostUpdate,
 } from "../../../api/validation/social-post.mjs";
 import { DELETE, UPDATE, WRITE, anyObject, guarded, id, idempotencyKey } from "../shared.mjs";
 
@@ -111,10 +112,12 @@ export function registerDeliverableTools(server, { tenantId }) {
     "add_social_post",
     {
       title: "Add social post",
-      description: `Track a social post for a campaign. platform is derived from the URL when omitted (${[...VALID_PLATFORMS].join(", ")}).`,
+      description: `Add a social post to a campaign: a live one by its url, or a draft by its text (add the url later with update_social_post). platform is derived from the URL when omitted (${[...VALID_PLATFORMS].join(", ")}).`,
       inputSchema: z.object({
         campaign_id: id("campaign"),
-        url: z.string(),
+        url: z.string().optional(),
+        text: z.string().optional(),
+        title: z.string().optional(),
         platform: z.enum([...VALID_PLATFORMS]).optional(),
         notes: z.string().optional(),
         idempotency_key: idempotencyKey,
@@ -133,6 +136,29 @@ export function registerDeliverableTools(server, { tenantId }) {
         run: () => createSocialPost(campaignId, fields),
       });
       return { social_post: formatSocialPost(item) };
+    }),
+  );
+
+  server.registerTool(
+    "update_social_post",
+    {
+      title: "Update social post",
+      description: "Change a social post's text, title, platform or notes, or add the url it was published at. Adding the url takes a draft live. A live post's url and platform cannot be changed: delete it and add the other post.",
+      inputSchema: z.object({
+        campaign_id: id("campaign"),
+        post_id: id("social post"),
+        url: z.string().optional(),
+        text: z.string().nullable().optional(),
+        title: z.string().nullable().optional(),
+        platform: z.enum([...VALID_PLATFORMS]).optional(),
+        notes: z.string().nullable().optional(),
+      }),
+      outputSchema: z.object({ social_post: anyObject }),
+      annotations: UPDATE,
+    },
+    guarded(async ({ campaign_id: campaignId, post_id: postId, ...body }) => {
+      await owned(campaignId);
+      return { social_post: formatSocialPost(await updateSocialPost(campaignId, postId, validateSocialPostUpdate(body))) };
     }),
   );
 

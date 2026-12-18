@@ -17,8 +17,10 @@ import type {
   CreateLinkRequest,
   CreateSocialPostRequest,
   SaveDraftRequest,
+  SocialDraft,
   SocialPost,
   SocialPostSnapshotsResponse,
+  UpdateSocialPostRequest,
   UpdateCampaignRequest,
   WebAnalyticsResponse,
 } from './types';
@@ -93,9 +95,21 @@ export async function createSocialPost(
   apiFetch: ApiFetch,
   campaignId: string,
   payload: CreateSocialPostRequest,
-): Promise<SocialPost> {
-  return apiFetch<SocialPost>(`/campaigns/${campaignId}/social-posts`, {
+): Promise<SocialPost | SocialDraft> {
+  return apiFetch<SocialPost | SocialDraft>(`/campaigns/${campaignId}/social-posts`, {
     method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateSocialPost(
+  apiFetch: ApiFetch,
+  campaignId: string,
+  postId: string,
+  payload: UpdateSocialPostRequest,
+): Promise<SocialPost | SocialDraft> {
+  return apiFetch<SocialPost | SocialDraft>(`/campaigns/${campaignId}/social-posts/${postId}`, {
+    method: 'PATCH',
     body: payload,
   });
 }

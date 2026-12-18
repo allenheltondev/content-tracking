@@ -40,13 +40,16 @@ export function derivePlatform(url) {
   return null;
 }
 
-export function validateSocialPostCreate(body) {
+export const SOCIAL_TEXT_MAX = 10000;
+export const SOCIAL_TITLE_MAX = 100;
+
+function requireObject(body) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new BadRequestError("request body must be a JSON object");
   }
+}
 
-  const { url, platform, notes } = body;
-
+function validateUrl(url) {
   if (typeof url !== "string" || url.length === 0) {
     throw new BadRequestError("url is required");
   }
@@ -56,31 +59,93 @@ export function validateSocialPostCreate(body) {
   if (url.length > URL_MAX) {
     throw new BadRequestError(`url exceeds ${URL_MAX} chars`);
   }
+  return url;
+}
 
-  let resolvedPlatform;
-  if (platform !== undefined && platform !== null) {
-    if (!VALID_PLATFORMS.has(platform)) {
-      throw new BadRequestError(`platform must be one of ${[...VALID_PLATFORMS].join(", ")}`);
-    }
-    resolvedPlatform = platform;
-  } else {
-    resolvedPlatform = derivePlatform(url);
-    if (!resolvedPlatform) {
+function validatePlatform(platform) {
+  if (!VALID_PLATFORMS.has(platform)) {
+    throw new BadRequestError(`platform must be one of ${[...VALID_PLATFORMS].join(", ")}`);
+  }
+  return platform;
+}
+
+function validateNotes(notes) {
+  if (typeof notes !== "string" || notes.length > NOTES_MAX) {
+    throw new BadRequestError(`notes must be a string up to ${NOTES_MAX} chars`);
+  }
+  return notes;
+}
+
+// The post's wording, kept from the first draft through sponsor review to the
+// live post.
+function validateText(text) {
+  if (typeof text !== "string" || text.trim().length === 0 || text.length > SOCIAL_TEXT_MAX) {
+    throw new BadRequestError(`text must be a non-empty string up to ${SOCIAL_TEXT_MAX} chars`);
+  }
+  return text;
+}
+
+function validateTitle(title) {
+  if (typeof title !== "string" || title.trim().length === 0 || title.length > SOCIAL_TITLE_MAX) {
+    throw new BadRequestError(`title must be a non-empty string up to ${SOCIAL_TITLE_MAX} chars`);
+  }
+  return title;
+}
+
+const given = (value) => value !== undefined && value !== null;
+
+// A social post is one record from draft to live. It starts with its wording
+// (`text`), its live `url`, or both. One with no url is a draft: it is not
+// tracked for engagement until the url is added.
+export function validateSocialPostCreate(body) {
+  requireObject(body);
+  const { url, platform, notes, text, title } = body;
+  if (!given(url) && !given(text)) {
+    throw new BadRequestError("url or text is required");
+  }
+
+  const out = {};
+  if (given(url)) out.url = validateUrl(url);
+  if (given(text)) out.text = validateText(text);
+  if (given(title)) out.title = validateTitle(title);
+
+  if (given(platform)) {
+    out.platform = validatePlatform(platform);
+  } else if (out.url) {
+    out.platform = derivePlatform(out.url);
+    if (!out.platform) {
       throw new BadRequestError(
         `could not infer platform from url; pass platform as one of ${[...VALID_PLATFORMS].join(", ")}`,
       );
     }
   }
 
-  const out = { url, platform: resolvedPlatform };
+  if (given(notes)) out.notes = validateNotes(notes);
+  return out;
+}
 
-  if (notes !== undefined && notes !== null) {
-    if (typeof notes !== "string" || notes.length > NOTES_MAX) {
-      throw new BadRequestError(`notes must be a string up to ${NOTES_MAX} chars`);
-    }
-    out.notes = notes;
+// PATCH: any of url, text, title, platform, notes. Adding the url is what
+// takes a draft live. A null text, title or notes clears it; the url cannot
+// be cleared, since engagement is recorded against it. A new url names the
+// platform when it can; `needsPlatform` tells the route that it could not,
+// so the post must already have one.
+export function validateSocialPostUpdate(body) {
+  requireObject(body);
+  const out = {};
+  if (body.url !== undefined) out.url = validateUrl(body.url);
+  if (body.platform !== undefined) out.platform = validatePlatform(body.platform);
+  else if (out.url) {
+    const derived = derivePlatform(out.url);
+    if (derived) out.platform = derived;
+    else out.needsPlatform = true;
   }
-
+  for (const [field, validate] of [["text", validateText], ["title", validateTitle], ["notes", validateNotes]]) {
+    if (body[field] === undefined) continue;
+    out[field] = body[field] === null ? null : validate(body[field]);
+  }
+  if (Object.keys(out).filter((key) => key !== "needsPlatform").length === 0) {
+    throw new BadRequestError("give at least one of url, text, title, platform, notes");
+  }
   return out;
 }
 
@@ -132,8 +197,11 @@ export function validateAnalyticsUpdate(body) {
 export const formatSocialPost = (row) => ({
   campaign_id: row.campaignId,
   post_id: row.postId,
-  platform: row.platform,
-  url: row.url,
+  status: row.url ? "live" : "draft",
+  platform: row.platform ?? null,
+  url: row.url ?? null,
+  title: row.title ?? null,
+  text: row.text ?? null,
   notes: row.notes ?? null,
   analytics: row.analytics ?? null,
   last_fetched: row.lastFetched ?? null,

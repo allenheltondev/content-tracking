@@ -74,7 +74,8 @@ as "not found".
 | `add_campaign_link` | Mint a tracked short link (`role`: main, cross_post, social_promo). |
 | `update_campaign_link` | Edit the link's notes. The src tag and expiry are set when the link is minted and live in newsletter-service, which has no update API; delete and re-add the link to change them. |
 | `delete_campaign_link` | Delete the link and retire its short URL. |
-| `add_social_post` / `add_content_post` | Track a post. Platform is derived from the URL when omitted. |
+| `add_social_post` / `add_content_post` | Track a post. Platform is derived from the URL when omitted. A social post can also start as a draft: pass `text` and no `url`. |
+| `update_social_post` | Change a social post's text, title, platform or notes, or add the `url` it was published at, which takes a draft live. |
 | `record_social_post_metrics` / `record_content_post_metrics` | Replace the post's metrics and write today's history point. |
 | `delete_social_post` / `delete_content_post` | Stop tracking a post. |
 

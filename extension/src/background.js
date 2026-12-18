@@ -5,6 +5,7 @@
 // writes the metrics back to Booked — all without any user interaction.
 
 import { getConfig, isConfigured } from "./config.js";
+import { draftKey, fillPendingHashnodeDraft, sanitizeDraft, startHashnodeDraft } from "./hashnode-draft.js";
 import { adapters, PLATFORM_BUCKET } from "./adapters.js";
 import { matchCapturedRows } from "./capture-match.js";
 import { createPostWriter, createThreadHeadStore } from "./capture-writer.js";
@@ -986,13 +987,62 @@ async function runSweepTick() {
   await maybeRunDailySweep();
 }
 
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status !== "complete") return;
   void maybeAutoScrape(tab?.url);
+  void fillPendingHashnodeDraft(chrome, tabId, tab?.url).catch((err) => console.warn("[booked] hashnode draft:", err));
+});
+
+// ---- Hashnode draft ---------------------------------------------------------
+//
+// The dashboard hands over a post's Hashnode version; the worker opens
+// Hashnode's new-draft page in a foreground tab and fills it in once the
+// editor has loaded. The draft waits in session storage, keyed by its tab,
+// because the shortcut redirects before it lands on the editor and the worker
+// can be suspended in between.
+
+async function openHashnodeDraft(raw, sender) {
+  if (!(await fromDashboard(sender))) return { error: "Drafts can only be started from Booked." };
+  const draft = sanitizeDraft(raw);
+  if (!draft) return { error: "The post has no title or no body to fill in." };
+  await startHashnodeDraft(chrome, draft);
+  return { ok: true };
+}
+
+// Only the dashboard may start a draft. Every other page the extension runs on
+// is somebody else's site.
+async function fromDashboard(sender) {
+  let origin;
+  try {
+    origin = new URL(sender?.tab?.url || sender?.url || "").origin;
+  } catch {
+    return false;
+  }
+  const cfg = await getConfig();
+  let configured = null;
+  try {
+    configured = new URL(cfg.dashboardBaseUrl).origin;
+  } catch {
+    /* unpacked dev build: no dashboard URL baked in */
+  }
+  return origin === (configured || "https://booked.readysetcloud.io");
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.storage.session.remove(draftKey(tabId));
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg?.type) {
+    case "booked:hashnodeDraft":
+      openHashnodeDraft(msg.draft, _sender)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ error: String(err?.message || err) }));
+      return true;
+    case "booked:hashnodeDraftDone":
+      // Filled, or given up on. Either way this tab is finished.
+      if (_sender?.tab?.id != null) void chrome.storage.session.remove(draftKey(_sender.tab.id));
+      return false;
     case "booked:captured":
       handleCaptured(msg).catch((err) => console.warn("[booked]", err));
       return false;

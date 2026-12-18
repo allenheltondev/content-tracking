@@ -36,6 +36,35 @@ dashboard in a background tab, syncs, and closes it. Until you open the
 dashboard once, those syncs fail with a hint in the service worker console.
 Hashnode stats are views, reactions, comments, and replies.
 
+### Hashnode drafts
+
+Hashnode's publishing API needs a Pro plan. Without one, the dashboard's
+cross-post row for Hashnode shows **Open a filled-in draft** when this
+extension is installed. Pressing it opens Hashnode's new-draft page (`hn.new`)
+in a new tab, in your own signed-in session, and fills in the title, subtitle
+and post from Booked's Hashnode version of the piece. A small panel in that tab
+says what was filled and has buttons to copy the post, the original URL and the
+tags.
+
+It stops at a draft. You set the original URL and tags in Hashnode's post
+settings and publish, then record the live URL with **Add link** in Booked.
+
+It writes only into an empty draft's own editor. The page must be a draft
+editor (`hashnode.com/draft/{id}`), the title is found by its placeholder or
+label, and the post must be a recognisable editor in the same region of the
+page. If the title or the post already has text, nothing is written. On any
+other Hashnode page (the drafts list, the dashboard, sign-in) it writes nothing
+and waits for the editor. If the tab passed through one of those pages first,
+the editor it reaches may be a draft you opened yourself, so the panel shows
+**Fill this draft** and writes only when you press it. If Hashnode changes its editor and a field is
+missed, the panel says so and offers **Copy page details for Booked**, which
+copies the names of the page's fields and buttons (never the post) so the
+selectors can be fixed. The draft is handed to the tab for two minutes, which
+covers signing in first.
+
+Only the Booked dashboard can start a draft. Nothing is sent to Hashnode by the
+extension itself; it types into the page you have open.
+
 ### Sync now
 
 The popup's **Sync now** button rolls all of that into one click. It sweeps

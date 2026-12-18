@@ -20,10 +20,11 @@ vi.mock('../api/content', async (orig) => ({
   getContentAnalytics: vi.fn(),
   crosspostContent: vi.fn(),
   addPublishVariant: vi.fn(),
+  getCrosspostCopy: vi.fn(),
 }));
 
 const { getCrosspostSettings } = await import('../api/crosspostSettings');
-const { getContentAnalytics, crosspostContent, addPublishVariant } = await import('../api/content');
+const { getContentAnalytics, crosspostContent, addPublishVariant, getCrosspostCopy } = await import('../api/content');
 const { ContentCrosspostPanel } = await import('./ContentDetail');
 
 const apiFetch = vi.fn() as never;
@@ -93,6 +94,76 @@ describe('ContentCrosspostPanel', () => {
     await waitFor(() => expect(within(row('hashnode')).getByRole('button', { name: /add link/i })).toBeEnabled());
     expect(within(row('dev')).getByRole('button', { name: /add link/i })).toBeInTheDocument();
     expect(within(row('medium')).getByRole('button', { name: /add link/i })).toBeInTheDocument();
+  });
+
+  // Hashnode's API needs a paid plan, so the hand path must not depend on setup.
+  it('prepares a Hashnode copy to paste, with a link to the editor', async () => {
+    (getCrosspostCopy as ReturnType<typeof vi.fn>).mockResolvedValue({
+      content_id: 'C1', platform: 'hashnode', title: 'Hi', subtitle: null, body: '# rewritten',
+      tags: ['aws', 'serverless'], canonical_url: 'https://me.dev/blog/hi/', cover_image: null,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel();
+
+    expect(within(row('dev')).queryByRole('button', { name: /copy for/i })).not.toBeInTheDocument();
+    const open = await within(row('hashnode')).findByRole('button', { name: /copy for hashnode/i });
+    await userEvent.click(open);
+
+    expect(getCrosspostCopy).toHaveBeenCalledWith(apiFetch, 'C1', 'hashnode');
+    const editor = await within(row('hashnode')).findByRole('link', { name: /open hashnode editor/i });
+    expect(editor).toHaveAttribute('href', 'https://hn.new');
+    expect(within(row('hashnode')).getByText(/aws, serverless/)).toBeInTheDocument();
+
+    await userEvent.click(within(row('hashnode')).getByRole('button', { name: 'Copy post' }));
+    expect(writeText).toHaveBeenCalledWith('# rewritten');
+    await userEvent.click(within(row('hashnode')).getByRole('button', { name: /copy original url/i }));
+    expect(writeText).toHaveBeenCalledWith('https://me.dev/blog/hi/');
+  });
+
+  it('opens a filled-in Hashnode draft through the extension when it is installed', async () => {
+    (getCrosspostCopy as ReturnType<typeof vi.fn>).mockResolvedValue({
+      content_id: 'C1', platform: 'hashnode', title: 'Hi', subtitle: null, body: '# rewritten',
+      tags: ['aws'], canonical_url: 'https://me.dev/blog/hi/', cover_image: null,
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });
+    document.documentElement.setAttribute('data-booked-extension', '0.1.0');
+    // Stand in for the extension's dashboard script.
+    const requests: unknown[] = [];
+    const relay = (event: MessageEvent): void => {
+      const data = event.data;
+      if (data?.channel !== 'booked:bridge' || data.direction !== 'request') return;
+      requests.push(data);
+      // jsdom's postMessage sets neither source nor origin, which the bridge checks.
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { channel: 'booked:bridge', direction: 'response', id: data.id, result: { ok: true } },
+        origin: window.location.origin,
+        source: window,
+      }));
+    };
+    window.addEventListener('message', relay);
+    try {
+      renderPanel();
+      await userEvent.click(await within(row('hashnode')).findByRole('button', { name: /open a filled-in draft/i }));
+
+      expect(await within(row('hashnode')).findByText(/draft opened in a new tab/i)).toBeInTheDocument();
+      expect(requests).toEqual([
+        expect.objectContaining({
+          type: 'hashnodeDraft',
+          draft: { title: 'Hi', subtitle: null, body: '# rewritten', tags: ['aws'], canonicalUrl: 'https://me.dev/blog/hi/' },
+        }),
+      ]);
+      expect(within(row('dev')).queryByRole('button', { name: /filled-in draft/i })).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener('message', relay);
+      document.documentElement.removeAttribute('data-booked-extension');
+    }
+  });
+
+  it('offers no filled-in draft without the extension', async () => {
+    renderPanel();
+    await within(row('hashnode')).findByRole('button', { name: /copy for hashnode/i });
+    expect(within(row('hashnode')).queryByRole('button', { name: /filled-in draft/i })).not.toBeInTheDocument();
   });
 
   it('shows a posted copy as a link and offers nothing else for it', async () => {

@@ -19,6 +19,7 @@ export function campaignNextStep(bundle: CampaignDetailResponse): CampaignNextSt
   const noun = isVideo ? 'video' : 'post';
   const liveUrl = isVideo ? campaign.youtube_url : campaign.blog_url;
   const tracked = (bundle.social_posts?.length ?? 0) + (bundle.content_posts?.length ?? 0);
+  const drafts = bundle.social_drafts?.length ?? 0;
   const payout = campaign.payout ?? null;
   const owed = payout && !payout.paid ? formatMoney(payout.amount, payout.currency) : null;
 
@@ -42,6 +43,13 @@ export function campaignNextStep(bundle: CampaignDetailResponse): CampaignNextSt
     return {
       text: `The draft is in. Add the ${noun}'s URL once it is live.`,
       action: { label: 'Add the URL', tab: 'promotion' },
+    };
+  }
+
+  if (tracked === 0 && drafts > 0) {
+    return {
+      text: `The ${noun} is live. ${drafts === 1 ? '1 social draft is' : `${drafts} social drafts are`} written. Add each one's URL once it is posted.`,
+      action: { label: 'Open drafts', tab: 'promotion' },
     };
   }
 
