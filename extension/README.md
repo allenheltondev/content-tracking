@@ -49,8 +49,12 @@ tags.
 It stops at a draft. You set the original URL and tags in Hashnode's post
 settings and publish, then record the live URL with **Add link** in Booked.
 
-The editor's fields are found by their placeholders and labels. A field that
-already has text is left alone. If Hashnode changes its editor and a field is
+It writes only into an empty draft's own editor. The page must be a draft
+editor (`hashnode.com/draft/{id}`), the title is found by its placeholder or
+label, and the post must be a recognisable editor in the same region of the
+page. If the title or the post already has text, nothing is written. On any
+other Hashnode page (the drafts list, the dashboard, sign-in) it writes nothing
+and waits for the editor. If Hashnode changes its editor and a field is
 missed, the panel says so and offers **Copy page details for Booked**, which
 copies the names of the page's fields and buttons (never the post) so the
 selectors can be fixed. The draft is handed to the tab for two minutes, which

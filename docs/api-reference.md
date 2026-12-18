@@ -673,10 +673,10 @@ Change a social post. Adding `url` is what takes a draft live.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `url` | string | The URL the post was published at. Cannot be cleared |
+| `url` | string | The URL the post was published at. Cannot be cleared, and cannot be changed once set |
 | `text` | string \| null | The post's wording. `null` removes it, which also takes it out of the draft review |
 | `title` | string \| null | |
-| `platform` | enum | Inferred from a new `url` when omitted |
+| `platform` | enum | Inferred from a new `url` when omitted. Cannot be changed once the post is live |
 | `notes` | string \| null | |
 
 **Responses:**
@@ -684,6 +684,7 @@ Change a social post. Adding `url` is what takes a draft live.
 - `200 OK` - [SocialPost](#socialpost-object).
 - `400 Bad Request` - validation failure, or a `url` that names no platform on a post that has none.
 - `404 Not Found` - post does not exist under this campaign.
+- `409 Conflict` - the post is live and the request would change its `url` or `platform`. Its engagement numbers belong to that post. Delete it and add the other post.
 
 ---
 

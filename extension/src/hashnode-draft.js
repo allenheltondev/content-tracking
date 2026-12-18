@@ -42,6 +42,16 @@ export function isHashnodeAppUrl(url) {
   }
 }
 
+// The path of the editor for one draft: hashnode.com/draft/{id}. The filler
+// writes nowhere else. The drafts list, the dashboard, settings and sign-in
+// pages all have fields of their own, and a draft handed over must never land
+// in one of them.
+export const HASHNODE_EDITOR_PATH = "^/drafts?/[A-Za-z0-9_-]{6,}/?$";
+
+export function isHashnodeEditorPath(pathname) {
+  return typeof pathname === "string" && new RegExp(HASHNODE_EDITOR_PATH).test(pathname);
+}
+
 export const draftKey = (tabId) => `hashnode_draft_${tabId}`;
 
 // Opens the new-draft tab and leaves the draft waiting for it. `api` is the
@@ -69,19 +79,30 @@ export async function fillPendingHashnodeDraft(api, tabId, url, now = Date.now()
   }
   if (!isHashnodeAppUrl(url)) return false;
   // Runs once per page load. A redirect to the real editor URL starts it again there.
-  await api.scripting.executeScript({ target: { tabId }, func: fillHashnodeDraft, args: [pending.draft] });
+  await api.scripting.executeScript({
+    target: { tabId },
+    func: fillHashnodeDraft,
+    args: [pending.draft, HASHNODE_EDITOR_PATH],
+  });
   return true;
 }
 
 // Runs inside the Hashnode tab via chrome.scripting.executeScript, so it must
 // be self-contained: no imports, no references outside its own body.
 //
-// The editor's markup is not a contract, so every field is found by what an
-// author would see (placeholder, label), nothing is overwritten, and whatever
-// could not be filled is said plainly in the panel with the post one paste away.
-export function fillHashnodeDraft(draft) {
+// It writes only into a draft's editor, and only into one that is empty:
+//   - the page's path must be a draft editor (`editorPath`);
+//   - the title is found by its placeholder or label, and the post must be a
+//     recognisable editor inside the same region of the page as that title;
+//   - if either already holds text, nothing at all is written.
+// Anywhere else, and whenever a field is not found, it writes nothing and the
+// panel offers the post to paste by hand.
+export function fillHashnodeDraft(draft, editorPath) {
   if (window.__bookedHashnodeDraft) return;
   window.__bookedHashnodeDraft = true;
+
+  const editorRoute = new RegExp(editorPath);
+  const onEditor = () => editorRoute.test(location.pathname);
 
   // Keep looking for as long as the worker would still hand this draft over:
   // the shortcut can land on a sign-in page or the drafts list first.
@@ -95,26 +116,28 @@ export function fillHashnodeDraft(draft) {
   const visible = (el) => el.getClientRects().length > 0;
   const content = (el) => ("value" in el && typeof el.value === "string" ? el.value : el.textContent || "").trim();
 
-  function fields() {
-    return [...document.querySelectorAll('textarea, input[type="text"], input:not([type]), [contenteditable="true"]')]
+  function fields(root) {
+    return [...root.querySelectorAll('textarea, input[type="text"], input:not([type]), [contenteditable="true"]')]
       .filter((el) => visible(el) && !el.closest("[data-booked-panel]"));
   }
   function findTitle() {
-    return fields().find((el) => /title/.test(label(el)) && !/subtitle/.test(label(el))) || null;
+    return fields(document).find((el) => /title/.test(label(el)) && !/subtitle/.test(label(el))) || null;
   }
-  function findSubtitle() {
-    return fields().find((el) => /subtitle/.test(label(el))) || null;
+  // The part of the page the editor lives in. Everything else is looked for
+  // inside it, so a search box or comment field elsewhere is never a candidate.
+  function editorOf(title) {
+    return title.closest("main, form, article, [role='main']") || title.parentElement;
   }
-  function findBody(title) {
-    const all = fields().filter((el) => el !== title && !/title/.test(label(el)));
-    const rich = all.find((el) => el.matches(".ProseMirror, .tiptap, [data-lexical-editor], [role='textbox'][contenteditable='true']"));
-    if (rich) return rich;
-    const md = all.find((el) => el.tagName === "TEXTAREA" && /markdown|story|write|content/.test(label(el)));
-    if (md) return md;
-    // The biggest editable area on the page is the post body.
-    const editable = all.filter((el) => el.isContentEditable || el.tagName === "TEXTAREA");
-    editable.sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height);
-    return editable[0] || null;
+  function findSubtitle(root) {
+    return fields(root).find((el) => /subtitle/.test(label(el))) || null;
+  }
+  // Only a field that is recognisably a post editor. There is no "biggest box
+  // on the page" guess: an unrecognised editor is left for the author to paste into.
+  function findBody(root, title) {
+    const all = fields(root).filter((el) => el !== title && !/title/.test(label(el)));
+    return all.find((el) => el.matches(".ProseMirror, .tiptap, [data-lexical-editor], [role='textbox'][contenteditable='true']"))
+      || all.find((el) => el.tagName === "TEXTAREA" && /markdown|story|write|content/.test(label(el)))
+      || null;
   }
 
   function setField(el, value) {
@@ -223,13 +246,13 @@ export function fillHashnodeDraft(draft) {
     }
     if (!done && hinted) {
       box.appendChild(el("div",
-        "No editor on this page yet. Sign in if asked, or start a new draft, and this fills it in.",
+        "This page is not a new draft, so nothing was written. Sign in if asked, or start a new draft, and this fills it in.",
         "margin-top:6px;color:#b45309;"));
     }
     if (done && state.body !== "filled") {
       box.appendChild(el("div",
         state.body === "kept"
-          ? "This draft already has a post in it. Start a new draft to use this one."
+          ? "This draft already has text in it, so nothing was written. Start a new draft to use this one."
           : "Click into the post and paste. If you are signed out, sign in and try again from Booked.",
         "margin-top:6px;color:#b45309;"));
     }
@@ -261,16 +284,16 @@ export function fillHashnodeDraft(draft) {
 
   // ---- fill -----------------------------------------------------------------
 
-  async function fillSubtitle() {
+  async function fillSubtitle(root) {
     if (state.subtitle !== "waiting") return;
-    let field = findSubtitle();
+    let field = findSubtitle(root);
     if (!field) {
-      const add = [...document.querySelectorAll("button")]
+      const add = [...root.querySelectorAll("button")]
         .find((b) => visible(b) && /add subtitle/i.test(b.textContent || ""));
       if (add) {
         add.click();
         await new Promise((r) => setTimeout(r, 300));
-        field = findSubtitle();
+        field = findSubtitle(root);
       }
     }
     if (!field) return;
@@ -279,13 +302,22 @@ export function fillHashnodeDraft(draft) {
 
   const started = Date.now();
   async function attempt() {
-    const title = findTitle();
-    const body = title ? findBody(title) : null;
+    // Off the editor route nothing is even looked for. The author may still be
+    // signing in, or the app may be about to route to the new draft.
+    const title = onEditor() ? findTitle() : null;
+    const root = title ? editorOf(title) : null;
+    const body = root ? findBody(root, title) : null;
     if (title && body) {
-      // Never write over a draft that already holds something.
-      state.title = content(title) ? "kept" : setField(title, draft.title) ? "filled" : "failed";
-      await fillSubtitle();
-      state.body = content(body) ? "kept" : (await setBody(body, draft.body)) ? "filled" : "failed";
+      // A draft that holds anything is somebody's work. Leave all of it alone.
+      if (content(title) || content(body)) {
+        state.title = "kept";
+        state.body = "kept";
+        if (state.subtitle === "waiting") state.subtitle = "kept";
+        return finish();
+      }
+      state.title = setField(title, draft.title) ? "filled" : "failed";
+      await fillSubtitle(root);
+      state.body = (await setBody(body, draft.body)) ? "filled" : "failed";
       return finish();
     }
     if (Date.now() - started > WAIT_MS) return finish();

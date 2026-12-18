@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { ulid } from "ulid";
 import { TABLE_NAME, ddb, isConditionalCheckFailed } from "../services/ddb.mjs";
-import { BadRequestError, NotFoundError } from "../services/errors.mjs";
+import { BadRequestError, ConflictError, NotFoundError } from "../services/errors.mjs";
 import { findCampaign, listActiveCampaigns, listCampaignsByStatus } from "./campaign.mjs";
 import { listCampaignLinks } from "./link.mjs";
 
@@ -107,6 +107,12 @@ export async function listSocialPosts(campaignId, { drafts = false, consistent =
 // field. Adding the url takes a draft live. `needsPlatform` (from
 // validateSocialPostUpdate) says the new url names no platform, so the post
 // must already have one: a live post is always on a known platform.
+//
+// Once a post is live its url and platform are fixed. Its analytics, last
+// fetch and daily snapshots sit under the same postId and belong to that
+// post, so pointing the record at a different one would hand it numbers it
+// never earned. The condition allows the same value again (a retry) and
+// nothing else; a different post is a delete and a new record.
 export async function updateSocialPost(campaignId, postId, { needsPlatform, ...fields }) {
   if (needsPlatform) {
     const existing = await findSocialPost(campaignId, postId);
@@ -126,6 +132,12 @@ export async function updateSocialPost(campaignId, postId, { needsPlatform, ...f
       set.push(`#${field} = :${field}`);
     }
   }
+  const conditions = ["attribute_exists(sk)"];
+  for (const field of ["url", "platform"]) {
+    if (fields[field] === undefined) continue;
+    names["#url"] = "url";
+    conditions.push(`(attribute_not_exists(#url) OR #${field} = :${field})`);
+  }
   try {
     const result = await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
@@ -133,15 +145,18 @@ export async function updateSocialPost(campaignId, postId, { needsPlatform, ...f
       UpdateExpression: `SET ${set.join(", ")}${remove.length ? ` REMOVE ${remove.join(", ")}` : ""}`,
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: values,
-      ConditionExpression: "attribute_exists(sk)",
+      ConditionExpression: conditions.join(" AND "),
       ReturnValues: "ALL_NEW",
     }));
     return result.Attributes;
   } catch (err) {
-    if (isConditionalCheckFailed(err)) {
-      throw new NotFoundError("SocialPost", postId);
+    if (!isConditionalCheckFailed(err)) throw err;
+    if (conditions.length > 1 && (await findSocialPost(campaignId, postId))) {
+      throw new ConflictError(
+        "This post is live, so its URL and platform are fixed. Delete it and add the other post to track that one.",
+      );
     }
-    throw err;
+    throw new NotFoundError("SocialPost", postId);
   }
 }
 

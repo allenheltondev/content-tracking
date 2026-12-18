@@ -115,7 +115,35 @@ describe("domain/social-post", () => {
       expect(input.UpdateExpression).toBe("SET #url = :url, #platform = :platform, #updatedAt = :updatedAt REMOVE #title");
       expect(input.ExpressionAttributeValues).toMatchObject({ ":url": "https://x.com/a/status/1", ":platform": "twitter" });
       expect(input.ExpressionAttributeValues).not.toHaveProperty(":title");
-      expect(input.ConditionExpression).toBe("attribute_exists(sk)");
+      // A draft going live, or the same values sent again. Nothing else.
+      expect(input.ConditionExpression).toBe(
+        "attribute_exists(sk) AND (attribute_not_exists(#url) OR #url = :url) AND (attribute_not_exists(#url) OR #platform = :platform)",
+      );
+    });
+
+    // Its analytics and snapshots belong to the post it was measured as.
+    test("a measured live post cannot be pointed at a different url or platform", async () => {
+      const live = {
+        postId: "P1", platform: "twitter", url: "https://x.com/a/status/1",
+        analytics: { likes: 40 }, lastFetched: "2026-01-02T00:00:00.000Z",
+      };
+      const refused = Object.assign(new Error("x"), { name: "ConditionalCheckFailedException" });
+
+      mockSend.mockRejectedValueOnce(refused).mockResolvedValueOnce({ Item: live });
+      await expect(updateSocialPost("C1", "P1", { url: "https://x.com/a/status/2", platform: "twitter" }))
+        .rejects.toMatchObject({ statusCode: 409 });
+
+      mockSend.mockRejectedValueOnce(refused).mockResolvedValueOnce({ Item: live });
+      await expect(updateSocialPost("C1", "P1", { platform: "linkedin" })).rejects.toMatchObject({ statusCode: 409 });
+      expect(mockSend.mock.calls[2][0].input.ConditionExpression).toBe(
+        "attribute_exists(sk) AND (attribute_not_exists(#url) OR #platform = :platform)",
+      );
+    });
+
+    test("a live post's wording and notes can still change", async () => {
+      mockSend.mockResolvedValueOnce({ Attributes: { postId: "P1" } });
+      await updateSocialPost("C1", "P1", { text: "new wording", notes: null });
+      expect(mockSend.mock.calls[0][0].input.ConditionExpression).toBe("attribute_exists(sk)");
     });
 
     test("a url that names no platform is accepted only for a post that already has one", async () => {

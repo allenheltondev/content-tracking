@@ -143,7 +143,7 @@ export function registerDeliverableTools(server, { tenantId }) {
     "update_social_post",
     {
       title: "Update social post",
-      description: "Change a social post's text, title, platform or notes, or add the url it was published at. Adding the url takes a draft live.",
+      description: "Change a social post's text, title, platform or notes, or add the url it was published at. Adding the url takes a draft live. A live post's url and platform cannot be changed: delete it and add the other post.",
       inputSchema: z.object({
         campaign_id: id("campaign"),
         post_id: id("social post"),
