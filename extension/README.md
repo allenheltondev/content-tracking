@@ -54,7 +54,9 @@ editor (`hashnode.com/draft/{id}`), the title is found by its placeholder or
 label, and the post must be a recognisable editor in the same region of the
 page. If the title or the post already has text, nothing is written. On any
 other Hashnode page (the drafts list, the dashboard, sign-in) it writes nothing
-and waits for the editor. If Hashnode changes its editor and a field is
+and waits for the editor. If the tab passed through one of those pages first,
+the editor it reaches may be a draft you opened yourself, so the panel shows
+**Fill this draft** and writes only when you press it. If Hashnode changes its editor and a field is
 missed, the panel says so and offers **Copy page details for Booked**, which
 copies the names of the page's fields and buttons (never the post) so the
 selectors can be fixed. The draft is handed to the tab for two minutes, which

@@ -78,11 +78,17 @@ export async function fillPendingHashnodeDraft(api, tabId, url, now = Date.now()
     return false;
   }
   if (!isHashnodeAppUrl(url)) return false;
+  // A load that is not the editor (sign-in, the drafts list) is a detour. The
+  // editor reached after one may be a draft the author picked, so from then on
+  // the filler asks before it writes. Remembered here because the next page is
+  // a new load with no memory of this one.
+  const detoured = Boolean(pending.detoured) || !isHashnodeEditorPath(new URL(url).pathname);
+  if (detoured && !pending.detoured) await api.storage.session.set({ [key]: { ...pending, detoured: true } });
   // Runs once per page load. A redirect to the real editor URL starts it again there.
   await api.scripting.executeScript({
     target: { tabId },
     func: fillHashnodeDraft,
-    args: [pending.draft, HASHNODE_EDITOR_PATH],
+    args: [pending.draft, HASHNODE_EDITOR_PATH, detoured],
   });
   return true;
 }
@@ -95,9 +101,13 @@ export async function fillPendingHashnodeDraft(api, tabId, url, now = Date.now()
 //   - the title is found by its placeholder or label, and the post must be a
 //     recognisable editor inside the same region of the page as that title;
 //   - if either already holds text, nothing at all is written.
+//   - if the tab reached the editor by way of another page (`detoured`, or seen
+//     here), the editor may be a draft the author picked, not the new one, so
+//     it asks first and writes only when the author presses "Fill this draft";
+//   - the page is checked again after the subtitle step, before the post goes in.
 // Anywhere else, and whenever a field is not found, it writes nothing and the
 // panel offers the post to paste by hand.
-export function fillHashnodeDraft(draft, editorPath) {
+export function fillHashnodeDraft(draft, editorPath, detoured = false) {
   if (window.__bookedHashnodeDraft) return;
   window.__bookedHashnodeDraft = true;
 
@@ -109,6 +119,9 @@ export function fillHashnodeDraft(draft, editorPath) {
   const WAIT_MS = 110000;
   const HINT_MS = 12000;
   let hinted = false;
+  let askFirst = Boolean(detoured);
+  let asking = false;
+  let confirmed = false;
   const state = { title: "waiting", subtitle: draft.subtitle ? "waiting" : "none", body: "waiting" };
   const label = (el) =>
     [el.getAttribute("placeholder"), el.getAttribute("data-placeholder"), el.getAttribute("aria-label")]
@@ -244,7 +257,17 @@ export function fillHashnodeDraft(draft, editorPath) {
       if (state[key] === "none") continue;
       box.appendChild(el("div", `${name}: ${WORDS[state[key]]}`));
     }
-    if (!done && hinted) {
+    if (!done && asking) {
+      box.appendChild(el("div",
+        "This tab went through another page first. Check this is the new draft, then fill it.",
+        "margin-top:6px;color:#b45309;"));
+      const go = button("Fill this draft", () => {
+        confirmed = true;
+        void attempt();
+      });
+      go.style.cssText += "margin-top:6px;background:#0f172a;color:#fff;border-color:#0f172a;";
+      box.appendChild(go);
+    } else if (!done && hinted) {
       box.appendChild(el("div",
         "This page is not a new draft, so nothing was written. Sign in if asked, or start a new draft, and this fills it in.",
         "margin-top:6px;color:#b45309;"));
@@ -300,34 +323,69 @@ export function fillHashnodeDraft(draft, editorPath) {
     state.subtitle = content(field) ? "kept" : setField(field, draft.subtitle) ? "filled" : "failed";
   }
 
-  const started = Date.now();
-  async function attempt() {
-    // Off the editor route nothing is even looked for. The author may still be
-    // signing in, or the app may be about to route to the new draft.
-    const title = onEditor() ? findTitle() : null;
+  // The draft's title and post fields, when this page is an editor with both.
+  function target() {
+    if (!onEditor()) return null;
+    const title = findTitle();
     const root = title ? editorOf(title) : null;
     const body = root ? findBody(root, title) : null;
-    if (title && body) {
+    return title && body ? { title, root, body } : null;
+  }
+
+  async function fill({ title, root, body }) {
+    state.title = setField(title, draft.title) ? "filled" : "failed";
+    const written = content(title);
+    const path = location.pathname;
+    await fillSubtitle(root);
+    // The subtitle step waits on the page. Make sure it is still the same
+    // empty draft before the post goes in.
+    const now = target();
+    if (!now || location.pathname !== path || now.title !== title || now.body !== body || content(title) !== written || content(body)) {
+      state.body = "failed";
+      return finish();
+    }
+    state.body = (await setBody(body, draft.body)) ? "filled" : "failed";
+    return finish();
+  }
+
+  const started = Date.now();
+  let running = false;
+  let timer = null;
+  async function attempt() {
+    if (running || finished) return;
+    clearTimeout(timer);
+    // Off the editor route nothing is even looked for. The author may still be
+    // signing in, or the app may be about to route to the new draft. Having
+    // been somewhere else first is itself a detour.
+    if (!onEditor()) askFirst = true;
+    const found = target();
+    if (found) {
       // A draft that holds anything is somebody's work. Leave all of it alone.
-      if (content(title) || content(body)) {
+      if (content(found.title) || content(found.body)) {
         state.title = "kept";
         state.body = "kept";
         if (state.subtitle === "waiting") state.subtitle = "kept";
         return finish();
       }
-      state.title = setField(title, draft.title) ? "filled" : "failed";
-      await fillSubtitle(root);
-      state.body = (await setBody(body, draft.body)) ? "filled" : "failed";
-      return finish();
+      if (!askFirst || confirmed) {
+        running = true;
+        return fill(found);
+      }
     }
     if (Date.now() - started > WAIT_MS) return finish();
-    if (!hinted && Date.now() - started > HINT_MS) {
-      hinted = true;
+    const ask = Boolean(found);
+    const hint = !hinted && Date.now() - started > HINT_MS;
+    if (ask !== asking || hint) {
+      asking = ask;
+      hinted = hinted || hint;
       render(false);
     }
-    setTimeout(() => void attempt(), 500);
+    timer = setTimeout(() => void attempt(), 500);
   }
+  let finished = false;
   function finish() {
+    finished = true;
+    asking = false;
     for (const key of ["title", "subtitle", "body"]) if (state[key] === "waiting") state[key] = "failed";
     render(true);
     try {

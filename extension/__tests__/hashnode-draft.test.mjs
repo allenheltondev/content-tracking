@@ -47,8 +47,8 @@ describe("startHashnodeDraft", () => {
     expect(api.injected).toEqual([]);
 
     // The load completes later, as the worker's tab event reports it.
-    expect(await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/draft/abc", 2000)).toBe(true);
-    expect(api.injected).toEqual([{ target: { tabId: 7 }, func: fillHashnodeDraft, args: [DRAFT, HASHNODE_EDITOR_PATH] }]);
+    expect(await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/draft/65f0c1a2b3c4d5e6f7a8b9c0", 2000)).toBe(true);
+    expect(api.injected).toEqual([{ target: { tabId: 7 }, func: fillHashnodeDraft, args: [DRAFT, HASHNODE_EDITOR_PATH, false] }]);
   });
 
   // The "complete" event fired while the draft was still being stored and
@@ -76,6 +76,18 @@ describe("fillPendingHashnodeDraft", () => {
     const api = fakeChrome();
     expect(await fillPendingHashnodeDraft(api, 3, "https://hashnode.com/draft/abc")).toBe(false);
     expect(api.injected).toEqual([]);
+  });
+
+  // Each page is a new load, so only the worker can remember the detour.
+  test("remembers a detour and tells the editor's filler to ask first", async () => {
+    const api = fakeChrome();
+    await startHashnodeDraft(api, DRAFT, 1000);
+    await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/login?callbackUrl=%2Fdrafts", 2000);
+    expect(api.injected[0].args[2]).toBe(true);
+    expect(api.session.get(draftKey(7))).toMatchObject({ detoured: true, at: 1000 });
+
+    await fillPendingHashnodeDraft(api, 7, "https://hashnode.com/draft/65f0c1a2b3c4d5e6f7a8b9c0", 3000);
+    expect(api.injected[1].args[2]).toBe(true);
   });
 
   test("drops a draft that waited too long", async () => {
@@ -166,17 +178,19 @@ describe("fillHashnodeDraft", () => {
   const EDITOR = `<main><textarea placeholder="Article Title…"></textarea>
     <textarea placeholder="Write your story in markdown"></textarea></main>`;
 
-  async function run(path, html, { settle = 300 } = {}) {
+  async function run(path, html, { settle = 300, detoured = false } = {}) {
     const dom = new JSDOM(`<html><body>${html}</body></html>`, { url: `https://hashnode.com${path}`, runScripts: "outside-only" });
     const { window } = dom;
     // jsdom does no layout. Everything in these pages is on screen.
     window.Element.prototype.getClientRects = () => [{}];
     window.chrome = { runtime: { sendMessage: (msg) => { window.__done = msg; } } };
-    window.eval(`(${fillHashnodeDraft.toString()})(${JSON.stringify(FULL)}, ${JSON.stringify(HASHNODE_EDITOR_PATH)})`);
+    window.eval(`(${fillHashnodeDraft.toString()})(${JSON.stringify(FULL)}, ${JSON.stringify(HASHNODE_EDITOR_PATH)}, ${detoured})`);
     await new Promise((r) => setTimeout(r, settle));
     const values = () => [...window.document.querySelectorAll("textarea, input")].map((el) => el.value);
-    const panel = () => window.document.querySelector("[data-booked-panel]").shadowRoot.textContent;
-    return { window, values, panel, done: () => window.__done?.state, close: () => window.close() };
+    const root = () => window.document.querySelector("[data-booked-panel]").shadowRoot;
+    const panel = () => root().textContent;
+    const press = (name) => [...root().querySelectorAll("button")].find((b) => b.textContent === name)?.click();
+    return { window, values, panel, press, done: () => window.__done?.state, close: () => window.close() };
   }
 
   test("fills an empty draft's title and post", async () => {
@@ -225,15 +239,71 @@ describe("fillHashnodeDraft", () => {
     page.close();
   });
 
-  // The app routes from the drafts list to the new draft without a page load.
-  test("fills once the page routes to a new draft", async () => {
+  // After a detour the editor may be an existing empty draft the author
+  // opened, which looks exactly like a new one. Ask before writing.
+  test("asks before filling an editor reached by way of another page", async () => {
     const page = await run("/drafts", `<main id="app"><input type="text" placeholder="Search drafts by title"></main>`, { settle: 100 });
-    expect(page.values()).toEqual([""]);
     page.window.history.pushState({}, "", "/draft/65f0c1a2b3c4d5e6f7a8b9c0");
-    page.window.document.getElementById("app").innerHTML = `<textarea placeholder="Article Title…"></textarea>
-      <textarea placeholder="Write your story in markdown"></textarea>`;
+    page.window.document.getElementById("app").innerHTML = EDITOR.replace(/<\/?main>/g, "");
     await new Promise((r) => setTimeout(r, 900));
+    expect(page.values()).toEqual(["", ""]);
+    expect(page.panel()).toContain("Fill this draft");
+    expect(page.done()).toBeUndefined();
+
+    page.press("Fill this draft");
+    await new Promise((r) => setTimeout(r, 200));
     expect(page.values()).toEqual(["Edge runtimes", "## Intro\n\nBody"]);
+    expect(page.done()).toMatchObject({ title: "filled", body: "filled" });
+    page.close();
+  });
+
+  test("asks first when the worker saw the detour on an earlier page load", async () => {
+    const page = await run("/draft/65f0c1a2b3c4d5e6f7a8b9c0", EDITOR, { detoured: true });
+    expect(page.values()).toEqual(["", ""]);
+    expect(page.panel()).toContain("Fill this draft");
+    page.press("Fill this draft");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(page.values()).toEqual(["Edge runtimes", "## Intro\n\nBody"]);
+    page.close();
+  });
+
+  test("a press after the page has moved off the editor writes nothing", async () => {
+    const page = await run("/draft/65f0c1a2b3c4d5e6f7a8b9c0", EDITOR, { detoured: true });
+    page.window.history.pushState({}, "", "/drafts");
+    page.press("Fill this draft");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(page.values()).toEqual(["", ""]);
+    expect(page.done()).toBeUndefined();
+    page.close();
+  });
+
+  // Adding the subtitle waits on the page, which can change underneath.
+  test("does not write the post if the draft changed during the subtitle step", async () => {
+    const dom = new JSDOM(`<html><body><main><textarea placeholder="Article Title…"></textarea>
+      <button id="add">Add subtitle</button>
+      <textarea placeholder="Write your story in markdown"></textarea></main></body></html>`,
+      { url: "https://hashnode.com/draft/65f0c1a2b3c4d5e6f7a8b9c0", runScripts: "outside-only" });
+    const { window } = dom;
+    window.Element.prototype.getClientRects = () => [{}];
+    window.chrome = { runtime: { sendMessage: (msg) => { window.__done = msg; } } };
+    // Pressing "Add subtitle" is when the app swaps in a different draft.
+    window.document.getElementById("add").addEventListener("click", () => {
+      window.history.pushState({}, "", "/draft/0123456789abcdef01234567");
+    });
+    const withSubtitle = { ...FULL, subtitle: "In practice" };
+    window.eval(`(${fillHashnodeDraft.toString()})(${JSON.stringify(withSubtitle)}, ${JSON.stringify(HASHNODE_EDITOR_PATH)}, false)`);
+    await new Promise((r) => setTimeout(r, 700));
+    const [, post] = [...window.document.querySelectorAll("textarea")].map((el) => el.value);
+    expect(post).toBe("");
+    expect(window.__done.state).toMatchObject({ title: "filled", body: "failed" });
+    window.close();
+  });
+
+  // The app routes from the drafts list to the new draft without a page load.
+  test("waits through a page that is not an editor", async () => {
+    const page = await run("/drafts", `<main id="app"><input type="text" placeholder="Search drafts by title"></main>`, { settle: 700 });
+    expect(page.values()).toEqual([""]);
+    expect(page.done()).toBeUndefined();
     page.close();
   });
 });
